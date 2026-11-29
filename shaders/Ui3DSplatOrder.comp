@@ -34,7 +34,14 @@ uvec2 make_key(uint ordinal)
         if(metadata[mid * 32u + 29u] <= ordinal) lo = mid; else hi = mid;
     }
     uint base = lo * 32u;
-    uint row = ordinal - metadata[base + 29u];
+    uint first = metadata[base + 29u];
+    uint end = lo + 1u < parameters.instances ? metadata[base + 61u] : parameters.count;
+    uint drawn = end - first, source_count = metadata[base + 30u];
+    uint row = ordinal - first;
+    if(drawn < source_count) {
+        // Stable equal source-index strata, with the original ordinal as the tie break.
+        row = min(source_count - 1u, uint((float(row) + 0.5) * (float(source_count) / float(drawn))));
+    }
     uint point = 13u * (metadata[base + 28u] + row);
     vec3 centre = vec3(uintBitsToFloat(input_words[point]), uintBitsToFloat(input_words[point+1u]),
                        uintBitsToFloat(input_words[point+2u]));

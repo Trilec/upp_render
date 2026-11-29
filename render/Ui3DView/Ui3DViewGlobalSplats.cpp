@@ -29,8 +29,8 @@ struct SortParameters {
     uint32 count=0, groups=0, shift=0, mode=0, instances=0, anchors=0;
 };
 static_assert(sizeof(SortParameters)==24);
-struct DrawParameters { float width=0,height=0; uint32 run=0; };
-static_assert(sizeof(DrawParameters)==12);
+struct DrawParameters { float width=0,height=0; uint32 run=0; float footprint=1; };
+static_assert(sizeof(DrawParameters)==16);
 
 std::shared_ptr<const GlobalSplatAtlas> ShareAtlas(
     const std::vector<const Scene3DObject*>& objects)
@@ -83,9 +83,10 @@ bool CoversFiniteDepth(const Scene3DObject& object,const float *formula)
 }
 }
 
-bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3DObject*>& objects,
+bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<GaussianDraw>& objects,
+    const std::vector<const Scene3DObject*>& resident,
     const std::vector<const Scene3DObject*>& mesh_anchors,const Scene3DVec3& forward,
-    const Scene3DMatrix& projection,GpuFormat format,bool& active,String& error)
+    const GpuViewProjection& projection,GpuFormat format,bool& active,String& error)
 {
     auto& gpu=global_splats;
     active=false;
@@ -94,8 +95,9 @@ bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3
         if(gpu.source.IsValid()) ReleaseGlobalSplatBuffers(device);
         return true;
     };
-    if(!state->options.gpu_splat_sort || objects.empty() ||
+    if(!state->options.gpu_splat_sort || resident.empty() ||
        objects.size()>InstanceLimit || mesh_anchors.size()>AnchorLimit) return fallback();
+    if(objects.empty()) return true; // Keep the resident atlas while the camera points away.
     if(!gpu.checked) {
         auto& c=gpu.compute_caps; auto& v=gpu.draw_caps;
         gpu.available=device.GetComputeCapabilities(c)==GpuResult::Ok &&
@@ -108,12 +110,12 @@ bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3
     }
     if(!gpu.available) return fallback();
     // Preserve the scene's existing single-cloud tie with a conventional mesh.
-    const auto* first_object=objects.front();
-    std::sort(objects.begin(),objects.end(),[](const auto* a,const auto* b) { return a->id<b->id; });
+    const auto* first_object=objects.front().object;
+    std::sort(objects.begin(),objects.end(),[](const auto& a,const auto& b) { return a.object->id<b.object->id; });
     uint64 count=0;
-    for(const auto* object : objects) count+=object->splats->GetSplats().size();
+    for(const auto& draw : objects) count+=draw.count;
     if(!count || count>Scene3DMaxSplats) return fallback();
-    const auto atlas=ShareAtlas(objects);
+    const auto atlas=ShareAtlas(resident);
     const int64 source_bytes=int64(atlas->count)*SplatStorageStride;
     const int64 instance_bytes=int64(objects.size())*sizeof(GlobalSplatInstance);
     const uint32 groups=(uint32(count)+Workgroup-1)/Workgroup;
@@ -124,14 +126,15 @@ bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3
     if(required>gpu.compute_caps.max_storage_range || required>gpu.draw_caps.max_storage_range)
         return fallback();
 
-    const auto origin=objects.front()->world.TransformPoint({});
+    const auto origin=objects.front().object->world.TransformPoint({});
     std::vector<GlobalSplatInstance> instances;
     instances.reserve(objects.size());
     Vector<String> ids;
     uint32 first=0;
-    for(const auto* object : objects) {
+    for(const auto& draw : objects) {
+        const auto* object=draw.object;
         GlobalSplatInstance value;
-        const auto clip=projection*object->world;
+        const auto clip=projection.LocalToClip(object->world);
         for(int i=0;i<16;++i) value.projection[i]=float(clip.m[i]);
         value.tint[0]=object->r; value.tint[1]=object->g;
         value.tint[2]=object->b; value.tint[3]=object->a;
@@ -150,7 +153,7 @@ bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3
         value.source=atlas->first.at(object->splats.get());
         value.first=first;
         value.count=uint32(object->splats->GetSplats().size());
-        first+=value.count;
+        first+=draw.count;
         value.opacity=std::bit_cast<uint32>(object->opacity);
         instances.push_back(value);
         ids.Add(object->id);
@@ -240,7 +243,8 @@ bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3
         gpu.runs_pending=true;
     }
     const bool same_instances=instances.size()==gpu.previous_instances.size() && ids==gpu.instance_ids;
-    gpu.sort_pending=gpu.sort_pending || !same_instances || !std::equal(instances.begin(),instances.end(),
+    gpu.sort_pending=gpu.sort_pending || gpu.count!=count || !same_instances ||
+                     !std::equal(instances.begin(),instances.end(),
                                                                        gpu.previous_instances.begin(),SameOrder);
     if(new_instances || !same_instances || std::memcmp(instances.data(),gpu.previous_instances.data(),size_t(instance_bytes))) {
         if(!Result(device,device.WriteBuffer(gpu.instances,0,instances.data(),instance_bytes),
@@ -285,7 +289,7 @@ bool ViewContent::PrepareGlobalSplats(GpuDevice& device,std::vector<const Scene3
         desc.vertex_shader=gpu.vertex_shader;desc.fragment_shader=gpu.fragment_shader;
         desc.vertex_layout=GpuVertexLayout::StoragePull;desc.vertex_storage_count=4;
         desc.topology=GpuPrimitiveTopology::TriangleStrip;desc.parameter_bytes=sizeof(DrawParameters);
-        desc.blend_mode=GpuBlendMode::SourceOver;desc.depth_test=true;desc.depth_compare=GpuCompareOp::LessEqual;
+        desc.blend_mode=GpuBlendMode::SourceOver;desc.depth_test=true;desc.depth_compare=GpuCompareOp::GreaterEqual;
         if(!Result(device,device.CreatePipeline(desc,gpu.graphics),"create global Gaussian draw pipeline",error))
             return false;
         gpu.format=format;
@@ -353,7 +357,8 @@ bool ViewContent::DrawGlobalSplats(GpuDevice& device,GpuCommandListId list,GpuPi
             return false;
         current=gpu.graphics;
     }
-    const DrawParameters parameters{float(viewport.cx),float(viewport.cy),run};
+    const DrawParameters parameters{float(viewport.cx),float(viewport.cy),run,
+        state->options.splat_footprint_scale * (state->options.monochrome_splats ? -1.f : 1.f)};
     return Result(device,device.SetGraphicsParameters(list,&parameters,sizeof(parameters)),"set Gaussian draw segment",error) &&
         Result(device,device.SetVertexStorageBuffer(list,0,gpu.source),"bind shared Gaussian sources",error) &&
         Result(device,device.SetVertexStorageBuffer(list,1,gpu.a),"bind globally sorted Gaussian references",error) &&

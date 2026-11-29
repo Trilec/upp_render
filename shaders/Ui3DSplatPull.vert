@@ -17,6 +17,7 @@ layout(std430, set=0, binding=3) readonly buffer Runs { uint ranges[]; };
 layout(push_constant) uniform Parameters {
     vec2 viewport;
     uint run;
+    float footprint; // Absolute value scales the ellipse; negative selects luminance.
 } parameters;
 #else
 layout(std430, set=0, binding=1) readonly buffer Order { uint ordinals[]; };
@@ -44,6 +45,7 @@ void main()
     vec4 selection = object.selected;
     vec2 viewport = parameters.viewport;
     float opacity = uintBitsToFloat(object.range.w);
+    float footprint = parameters.footprint;
 #else
     uint at = 13u * ordinals[gl_InstanceIndex];
     mat4 clip_from_local = parameters.clip_from_local;
@@ -51,6 +53,7 @@ void main()
     vec4 selection = parameters.highlight;
     vec2 viewport = parameters.viewport_opacity.xy;
     float opacity = parameters.viewport_opacity.z;
+    float footprint = parameters.viewport_opacity.w;
 #endif
     vec3 in_position = vec3(samples[at], samples[at+1], samples[at+2]);
     vec3 in_covariance_x = vec3(samples[at+3], samples[at+4], samples[at+5]);
@@ -89,7 +92,7 @@ void main()
     vec2 axis=abs(unit_covariance.y)>1e-12
         ? normalize(vec2(unit_covariance.y,major_unit-unit_covariance.x))
         : (xx>=yy?vec2(1.0,0.0):vec2(0.0,1.0));
-    vec2 offset=radius*(in_corner.x*sqrt(major_variance)*axis+
+    vec2 offset=abs(footprint)*radius*(in_corner.x*sqrt(major_variance)*axis+
                        in_corner.y*sqrt(minor_variance)*vec2(-axis.y,axis.x));
     if(any(isnan(offset)) || any(isinf(offset))) {
         gl_Position=vec4(2.0,2.0,2.0,1.0);return;
@@ -97,6 +100,7 @@ void main()
     gl_Position=vec4((ndc+2.0*offset/viewport)*clip.w,clip.z,clip.w);
     gaussian=in_corner*radius;
     color=in_color*tint;
+    if(footprint<0.0) color.rgb=vec3(dot(color.rgb,vec3(0.2126,0.7152,0.0722)));
     color.a*=opacity;
     // The screen-space ellipse is a first-order perspective approximation.
     // Fade near-eye streaks and ellipses large enough to veil the frame.

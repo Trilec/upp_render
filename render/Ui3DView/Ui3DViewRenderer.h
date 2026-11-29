@@ -21,8 +21,16 @@ struct MeshParameters {
 static_assert(sizeof(MeshParameters)==128, "portable minimum graphics push payload");
 struct MeshGpu {
     std::shared_ptr<const Scene3DMesh> source;
+    Scene3DVec3 local_origin;
     GpuBufferId vertices,indices,edges;
     int index_count=0,edge_count=0;
+};
+// Compose each retained geometry origin relative to the eye in double before
+// narrowing to the GPU. No camera motion rewrites immutable vertex buffers.
+struct GpuViewProjection {
+    Scene3DMatrix from_eye;
+    Scene3DVec3 eye;
+    Scene3DMatrix LocalToClip(const Scene3DMatrix& world, const Scene3DVec3& local_origin = {}) const;
 };
 constexpr size_t SplatStorageStride = 13 * sizeof(float);
 constexpr uint32 SplatStorageVersion = 1;
@@ -42,7 +50,12 @@ struct SplatOrderGpu {
     std::shared_ptr<const Scene3DSplats> source;
     GpuBufferId indices;
     Scene3DVec3 local_forward;
+    uint32 draw_count=0;
     bool valid=false;
+};
+struct GaussianDraw {
+    const Scene3DObject* object;
+    uint32 count;
 };
 // Mirrors the std430 instance record shared by depth generation and pulling.
 struct alignas(16) GlobalSplatInstance {
@@ -116,18 +129,19 @@ private:
     bool Result(GpuDevice&,GpuResult,const char*,String&);
     bool Buffer(GpuDevice&,int,const void*,int64,GpuBufferId&,String&);
     void ReleaseMesh(GpuDevice&,MeshGpu&);
-    bool EnsureMesh(GpuDevice&,std::shared_ptr<const Scene3DMesh>,String&);
+    bool EnsureMesh(GpuDevice&,std::shared_ptr<const Scene3DMesh>,bool need_edges,String&);
     bool EnsureTexture(GpuDevice&,std::shared_ptr<const Scene3DTexture>,GpuTextureId&,String&);
     bool EnsureDecorations(GpuDevice&,Size,String&);
     bool EnsureGridOrigin(GpuDevice&,Size,String&);
     bool EnsureShaders(GpuDevice&,String&);
-    bool EnsureSplats(GpuDevice&,const Scene3DObject&,const Scene3DVec3&,String&);
+    bool EnsureSplats(GpuDevice&,const Scene3DObject&,uint32 count,const Scene3DVec3&,String&);
     bool EnsureSplatPipeline(GpuDevice&,GpuFormat,GpuPipelineId&,String&);
     void PruneSplats(GpuDevice&,const std::shared_ptr<const Scene3DSnapshot>&);
     void CloseSplats(GpuDevice&);
-    bool PrepareGlobalSplats(GpuDevice&, std::vector<const Scene3DObject*>&,
+    bool PrepareGlobalSplats(GpuDevice&, std::vector<GaussianDraw>&,
+                            const std::vector<const Scene3DObject*>& resident,
                             const std::vector<const Scene3DObject*>& anchors,
-                            const Scene3DVec3& forward, const Scene3DMatrix& projection,
+                            const Scene3DVec3& forward, const GpuViewProjection& projection,
                             GpuFormat, bool& active, String&);
     bool RecordGlobalSplatOrder(GpuDevice&, GpuCommandListId, String&);
     bool DrawGlobalSplats(GpuDevice&, GpuCommandListId, GpuPipelineId&,
@@ -140,7 +154,7 @@ private:
     bool EnsureTarget(GpuDevice&,const GpuFrameInfo&,GpuFrameInfo&,String&);
     bool Resolve(GpuDevice&,const GpuFrameInfo&,String&);
     bool DrawGate(GpuDevice&,const GpuFrameInfo&,String&);
-    MeshParameters Parameters(const Scene3DMatrix&,const Scene3DMatrix&,const Scene3DMatrix&,
+    MeshParameters Parameters(const Scene3DMatrix& mvp,const Scene3DMatrix& inverse,
                               float,float,float,float,float,const Scene3DMaterial&,bool) const;
 };
 } }

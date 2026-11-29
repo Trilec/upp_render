@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <limits>
 
 using namespace Upp;
 
@@ -19,6 +20,7 @@ int checks=0,failures=0,pixel_checks=0,rendered=0;
 int gaussian_pixel_checks=0;
 ValueArray gaussian_measurements;
 ValueArray gaussian_precision;
+ValueArray metric_camera_checks;
 String output_folder;
 
 bool Check(bool okay,const String& message)
@@ -769,6 +771,149 @@ void TestGaussianRetentionAndBudget(Fixture& fixture)
     }
 }
 
+// Use the same metric target near the origin, at the edge of a 100 km
+// normalized model, and translated well away from the world origin.
+void TestMetricCamera(VulkanGpuDevice& device)
+{
+    Fixture fixture(device);
+    auto& camera=fixture.state->camera;
+    camera.near_plane=.01; camera.far_plane=150000;
+    fixture.state->options.view_frustum_culling=true;
+    struct Location { const char* name; double tile_x, model_x; };
+    const Location locations[]={{"origin",0.,0.},{"terrain edge",49876.54321,0.},
+                                {"translated edge",49876.54321,800000000.}};
+    constexpr double span=100000, step=.005;
+    for(const auto& location : locations) {
+        String error;
+        std::vector<Scene3DVertex> vertices(4);
+        const double left=location.tile_x-.018, right=location.tile_x+.018;
+        vertices[0].position={left/span,-.018/span,0};
+        vertices[1].position={right/span,-.018/span,0};
+        vertices[2].position={right/span,.018/span,0};
+        vertices[3].position={left/span,.018/span,0};
+        auto mesh=Scene3DMesh::Create(vertices,{0,1,2,0,2,3},error);
+        if(!Check(bool(mesh),"create a metric marker in large normalized terrain coordinates: "+error)) return;
+        auto marker=Object("metric:marker",mesh);
+        marker.r=1; marker.g=marker.b=0;
+        marker.local=Scene3DMatrix::Translation({location.model_x,0,0})*Scene3DMatrix::Scale({span,span,span});
+        if(!fixture.SetScene({marker})) return;
+        const Scene3DVec3 centre(location.model_x+location.tile_x,0,0);
+        for(bool ortho : {false,true}) {
+            camera.orthographic=ortho;
+            camera.ortho_height=.12;
+            double previous=0, first_projected=0, last_projected=0;
+            double max_error=0, first_rendered=0, last_rendered=0;
+            for(int i=0; i<4; ++i) {
+                const auto aim=centre+Scene3DVec3(i*step,0,0);
+                if(!Check(camera.SetLookAt(aim+Scene3DVec3(0,0,.125),aim,{0,1,0},error),
+                          "set metric camera: "+error) || !fixture.Render()) return;
+                double sum=0;
+                int count=0;
+                for(int y=0;y<fixture.size.cy;++y)
+                    for(int x=0;x<fixture.size.cx;++x) {
+                        const auto pixel=fixture.Pixel(x,y);
+                        if(pixel.r>240 && pixel.g<5 && pixel.b<5) { sum+=x+.5; ++count; }
+                    }
+                if(!Check(count>100,"a metric marker covers actual GPU pixels")) return;
+                const double rendered=sum/count;
+                Pointf expected;
+                double depth;
+                if(!Check(camera.Project(centre,fixture.size,expected,depth),"project the same marker in CPU doubles")) return;
+                max_error=std::max(max_error,std::abs(rendered-expected.x));
+                if(i==0) { first_rendered=rendered; first_projected=expected.x; }
+                last_rendered=rendered; last_projected=expected.x;
+                Check(i==0 || previous-rendered>4.,"each 5 mm move produces correctly ordered raster motion");
+                previous=rendered;
+                const auto pick=fixture.state->scene->PickScreen(expected,fixture.size,camera);
+                Check(pick.hit && pick.id==marker.id && (pick.world_point-centre).Length()<.000001,
+                      "metric picking resolves the same surface at its projected position");
+            }
+            Check(max_error<=.65,"raster centroid follows double projection within pixel sampling precision");
+            metric_camera_checks.Add(ValueMap()("placement",location.name)("orthographic",ortho)
+                ("camera_step_metres",step)("maximum_centroid_error_pixels",max_error)
+                ("rendered_travel_pixels",first_rendered-last_rendered)
+                ("projected_travel_pixels",first_projected-last_projected));
+        }
+    }
+
+    String error;
+    camera.orthographic=false;
+    if(!Check(camera.SetLookAt({0,0,0},{0,0,-1},{0,1,0},error),"set far depth camera")) return;
+    const auto plate=Quad();
+    auto front=Object("metric:front",plate);
+    front.r=front.b=0; front.g=1;
+    front.local=Scene3DMatrix::Translation({0,0,-100000})*Scene3DMatrix::Scale({10000,10000,1});
+    auto rear=front;
+    rear.id="metric:rear"; rear.r=1; rear.g=0; rear.local.m[14]-=.02;
+    auto point=RedGaussian();
+    point.covariance[0]=point.covariance[3]=4000000;
+    auto cloud=GaussianObject("metric:behind",GaussianCloud({point}));
+    cloud.local=Scene3DMatrix::Translation({0,0,-100000.04});
+    auto past=rear;
+    past.id="metric:beyond-far";past.local.m[14]=-150001;
+    auto too_near=rear;
+    too_near.id="metric:before-near";
+    too_near.local=Scene3DMatrix::Translation({0,0,-.005})*Scene3DMatrix::Scale({.001,.001,1});
+    if(!fixture.SetScene({front,rear,cloud,past,too_near})) return;
+    for(bool global : {false,true}) {
+        fixture.state->options.gpu_splat_sort=global;
+        if(!fixture.Render()) return;
+        fixture.PixelIs(64,64,0,255,0,"reverse depth keeps 2 cm layers ordered at 100 km and hides a rear transparent splat");
+        Check(fixture.state->stats.mesh_triangles_last_frame==4,
+              "authored near and far clips cull outside meshes before submission");
+    }
+    const auto pick=fixture.state->scene->PickScreen(Pointf(64,64),fixture.size,camera);
+    Check(pick.hit && pick.id==front.id && std::abs(pick.distance-100000)<1e-6,
+          "metric CPU ray still selects the closest surface at 100 km");
+}
+
+// Both native renderers share one authored scene and choose independently.
+void TestMeshLod(VulkanGpuDevice& device)
+{
+    Fixture nearby(device), distant(device);
+    auto coarse=Quad();
+    if(!coarse) return;
+    auto vertices=coarse->GetVertices();
+    Scene3DVertex center;
+    center.normal={0,0,1}; center.u=center.v=.5f;
+    vertices.push_back(center);
+    String error;
+    auto full=Scene3DMesh::Create(vertices,{0,1,4,1,2,4,2,3,4,3,0,4},error);
+    if(!Check(bool(full),"subdivided native mesh LOD fixture: "+error)) return;
+
+    auto object=Object("mesh:adaptive",full,Texture(255,0,0,255));
+    object.viewport_coarse_mesh=coarse;
+    object.viewport_coarse_max_extent=96;
+    if(!nearby.SetScene({object})) return;
+    distant.state->scene=nearby.state->scene;
+    distant.state->camera.ortho_height=4;
+    nearby.state->options.view_frustum_culling=distant.state->options.view_frustum_culling=true;
+
+    if(nearby.Render() && distant.Render()) {
+        const auto near_stats=nearby.state->stats;
+        const auto far_stats=distant.state->stats;
+        Check(near_stats.mesh_triangles_last_frame==4 && near_stats.coarse_mesh_draws_last_frame==0 &&
+              far_stats.mesh_triangles_last_frame==2 && far_stats.coarse_mesh_draws_last_frame==1,
+              "independent near and far panes submit the full and coarse mesh respectively");
+        nearby.PixelIs(64,64,255,0,0,"full mesh keeps its authored texture");
+        distant.PixelIs(64,64,255,0,0,"coarse mesh keeps its authored texture");
+        distant.Pick(64,64,object.id);
+        Check(distant.state->scene->FindObject(object.id)->mesh==full,
+              "screen detail selection preserves the full immutable pick surface");
+    }
+    distant.state->options.wireframe=true;
+    if(distant.Render())
+        Check(distant.state->stats.coarse_mesh_draws_last_frame==0,
+              "wireframe displays full topology regardless of distance");
+    distant.state->options.wireframe=false;
+    distant.state->camera.target.x=100;
+    ++distant.state->camera.revision;
+    if(distant.Render())
+        Check(distant.state->stats.mesh_triangles_last_frame==0 &&
+              distant.state->stats.coarse_mesh_draws_last_frame==0,
+              "offscreen mesh is culled before triangle submission");
+}
+
 }
 
 GUI_APP_MAIN
@@ -797,6 +942,8 @@ GUI_APP_MAIN
                         TestGaussianPixels(fixture); TestGaussianDepthAndPicking(fixture);
                         TestGlobalGaussianOrder(fixture); TestGaussianRetentionAndBudget(fixture);
                     }
+                    TestMeshLod(device);
+                    TestMetricCamera(device);
                     Check(device.GetLiveBufferCount()==0 && device.GetLiveTextureCount()==0 &&
                           device.GetLiveShaderCount()==0 && device.GetLivePipelineCount()==0 &&
                           device.GetLiveCommandCount()==0,"view Close releases every owned GPU resource");
@@ -825,6 +972,7 @@ GUI_APP_MAIN
         report.Add("gaussian_pixel_checks",gaussian_pixel_checks);
         report.Add("gaussian_measurements",gaussian_measurements);
         report.Add("uniform_blend_precision",gaussian_precision);
+        report.Add("metric_camera_checks",metric_camera_checks);
         report.Add("evidence","Owned production-renderer Vulkan targets; not final-screen presentation.");
         if(!SaveFile(AppendFileName(output_folder,"report.json"),AsJSON(report,true))) SetExitCode(2);
     }

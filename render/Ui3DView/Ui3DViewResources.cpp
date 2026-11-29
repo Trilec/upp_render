@@ -42,53 +42,75 @@ void ViewContent::ReleaseMesh(GpuDevice& device, MeshGpu& mesh)
 	mesh = MeshGpu();
 }
 
-bool ViewContent::EnsureMesh(GpuDevice& device, std::shared_ptr<const Scene3DMesh> source, String& error)
+bool ViewContent::EnsureMesh(GpuDevice& device, std::shared_ptr<const Scene3DMesh> source,
+                             bool need_edges, String& error)
 {
-	if(meshes.find(source.get()) != meshes.end()) return true;
-	MeshGpu mesh;
-	mesh.source = source;
-	std::vector<MeshVertex> vertices;
-	vertices.reserve(source->GetVertices().size());
-	for(const auto& v : source->GetVertices()) {
-		MeshVertex vertex = {
-			(float)v.position.x, (float)v.position.y, (float)v.position.z,
-			(float)v.normal.x, (float)v.normal.y, (float)v.normal.z,
-			(float)v.u, (float)v.v, v.r, v.g, v.b, v.a
-		};
-		vertices.push_back(vertex);
+	auto found=meshes.find(source.get());
+	const auto& faces=source->GetIndices();
+	auto acquire=[&](uint32 layout,int usage,int64 bytes,const GpuImmutableBufferFill& fill,GpuBufferId& id) {
+		bool uploaded=false;
+		const auto result=device.AcquireImmutableBuffer(source,layout,usage,bytes,fill,id,uploaded);
+		if(result==GpuResult::Unsupported) {
+			std::vector<byte> data(static_cast<size_t>(bytes));
+			if(!fill(data.data(),bytes,error)) return false;
+			return Buffer(device,usage,data.data(),bytes,id,error);
+		}
+		if(!Result(device,result,"acquire immutable mesh buffer",error)) return false;
+		if(uploaded) state->stats.uploaded_bytes+=bytes;
+		return true;
+	};
+	if(found==meshes.end()) {
+		MeshGpu mesh;
+		mesh.source=source;
+		mesh.local_origin=source->GetBounds().GetCenter();
+		mesh.index_count=int(faces.size());
+		const auto& input=source->GetVertices();
+		if(!acquire(2,GpuBufferUsage_Vertex,int64(input.size()*sizeof(MeshVertex)),
+			[&](void* destination,int64,String&) {
+				auto* out=static_cast<MeshVertex*>(destination);
+				for(const auto& v : input) {
+					const auto offset=v.position-mesh.local_origin;
+					*out++={float(offset.x),float(offset.y),float(offset.z),
+						float(v.normal.x),float(v.normal.y),float(v.normal.z),
+						v.u,v.v,v.r,v.g,v.b,v.a};
+				}
+				return true;
+			},mesh.vertices) ||
+		   !Buffer(device,GpuBufferUsage_Index,faces.data(),int64(faces.size()*sizeof(uint32)),mesh.indices,error)) {
+			ReleaseMesh(device,mesh);
+			return false;
+		}
+		found=meshes.emplace(source.get(),std::move(mesh)).first;
+		++state->stats.mesh_uploads;
+		state->stats.resident_meshes=(int)meshes.size();
 	}
-	const auto& indices = source->GetIndices();
-	const auto& outline = source->GetViewportOutline();
-	struct Edge { uint32 a, b; };
-	static_assert(sizeof(Edge) == 2 * sizeof(uint32), "packed edge index pair");
+	auto& mesh=found->second;
+	if(!need_edges || mesh.edges.IsValid()) return true;
+
+	const auto& outline=source->GetViewportOutline();
+	struct Edge {uint32 a,b;};
+	static_assert(sizeof(Edge)==2*sizeof(uint32),"packed edge index pair");
 	std::vector<Edge> edges;
 	if(outline.empty()) {
-		edges.reserve(indices.size());
-		auto edge = [&](uint32 a, uint32 b) { edges.push_back({ std::min(a, b), std::max(a, b) }); };
-		for(size_t i = 0; i < indices.size(); i += 3) {
-			edge(indices[i], indices[i + 1]); edge(indices[i + 1], indices[i + 2]); edge(indices[i + 2], indices[i]);
+		// Solid drawing never allocates or sorts a second copy of the topology.
+		edges.reserve(faces.size());
+		auto edge=[&](uint32 a,uint32 b) {edges.push_back({std::min(a,b),std::max(a,b)});};
+		for(size_t i=0;i<faces.size();i+=3) {
+			edge(faces[i],faces[i+1]);
+			edge(faces[i+1],faces[i+2]);
+			edge(faces[i+2],faces[i]);
 		}
-		std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
-			return a.a < b.a || (a.a == b.a && a.b < b.b);
+		std::sort(edges.begin(),edges.end(),[](const Edge& a,const Edge& b) {
+			return a.a<b.a || (a.a==b.a && a.b<b.b);
 		});
-		edges.erase(std::unique(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
-			return a.a == b.a && a.b == b.b;
-		}), edges.end());
+		edges.erase(std::unique(edges.begin(),edges.end(),[](const Edge& a,const Edge& b) {
+			return a.a==b.a && a.b==b.b;
+		}),edges.end());
 	}
-	const void* line_indices = outline.empty() ? static_cast<const void*>(edges.data()) : outline.data();
-	const int line_count = outline.empty() ? int(2 * edges.size()) : int(outline.size());
-	bool ok = Buffer(device, GpuBufferUsage_Vertex, vertices.data(),
-	                 (int64)vertices.size() * sizeof(MeshVertex), mesh.vertices, error) &&
-	          Buffer(device, GpuBufferUsage_Index, indices.data(),
-	                 (int64)indices.size() * sizeof(uint32), mesh.indices, error) &&
-	          Buffer(device, GpuBufferUsage_Index, line_indices,
-	                 (int64)line_count * sizeof(uint32), mesh.edges, error);
-	if(!ok) { ReleaseMesh(device, mesh); return false; }
-	mesh.index_count = (int)indices.size();
-	mesh.edge_count = line_count;
-	meshes.emplace(source.get(), std::move(mesh));
-	++state->stats.mesh_uploads;
-	state->stats.resident_meshes = (int)meshes.size();
+	const void* indices=outline.empty()?static_cast<const void*>(edges.data()):outline.data();
+	const int count=outline.empty()?int(2*edges.size()):int(outline.size());
+	if(!Buffer(device,GpuBufferUsage_Index,indices,int64(count)*sizeof(uint32),mesh.edges,error)) return false;
+	mesh.edge_count=count;
 	return true;
 }
 
@@ -102,11 +124,13 @@ bool ViewContent::EnsureDecorations(GpuDevice& device, Size viewport, String& er
 	if(have_grid_layout && next == grid_layout && decoration_revision == state->decoration_revision) return true;
 	std::vector<MeshVertex> vertices;
 	std::vector<uint32> indices;
+	const auto grid_anchor=next.ToWorld(next.center_u,next.center_v);
+	auto origin=grid_anchor;
 	auto line = [&](Scene3DVec3 a, Scene3DVec3 b, Rgba8 color) {
 		const uint32 index = (uint32)vertices.size();
-		for(const Scene3DVec3& p : { a, b })
-			vertices.push_back({(float)p.x, (float)p.y, (float)p.z, 0, 1, 0, 0, 0,
-			                    Linear(color.r), Linear(color.g), Linear(color.b), 1});
+		for(const Scene3DVec3& p : { a-origin, b-origin })
+			vertices.push_back({float(p.x),float(p.y),float(p.z),0,1,0,0,0,
+			                    Linear(color.r),Linear(color.g),Linear(color.b),1});
 		indices.push_back(index); indices.push_back(index + 1);
 	};
 	const double step = next.spacing, span = next.extent * step;
@@ -116,12 +140,14 @@ bool ViewContent::EnsureDecorations(GpuDevice& device, Size viewport, String& er
 		line(next.ToWorld(u, next.center_v - span), next.ToWorld(u, next.center_v + span), state->options.grid_color);
 	}
 	MeshGpu new_grid, new_axes;
+	new_grid.local_origin=grid_anchor;
 	bool ok = Buffer(device, GpuBufferUsage_Vertex, vertices.data(),
 	                 (int64)vertices.size() * sizeof(MeshVertex), new_grid.vertices, error) &&
 	          Buffer(device, GpuBufferUsage_Index, indices.data(),
 	                 (int64)indices.size() * sizeof(uint32), new_grid.indices, error);
 	new_grid.index_count = (int)indices.size();
 	vertices.clear(); indices.clear();
+	origin={};
 	const double length = std::min(span, 3.0 * step);
 	line(Scene3DVec3(), Scene3DVec3(length, 0, 0), Rgba8(213, 91, 94));
 	line(Scene3DVec3(), Scene3DVec3(0, length, 0), Rgba8(110, 186, 120));
@@ -175,7 +201,7 @@ bool ViewContent::EnsureGridOrigin(GpuDevice& device, Size viewport, String& err
 		auto vertex = [&](Pointf pixel, double depth, double shift, float alpha) {
 			pixel += across * shift;
 			vertices[count++] = {(float)(2 * pixel.x / viewport.cx - 1),
-			                     (float)(2 * pixel.y / viewport.cy - 1), (float)depth,
+			                     (float)(2 * pixel.y / viewport.cy - 1), float(1-depth),
 			                     0, 1, 0, 0, 0, r, g, b_linear, alpha};
 		};
 		auto strip = [&](double inner, double outer, float alpha) {
@@ -336,7 +362,7 @@ bool ViewContent::EnsurePipeline(GpuDevice& device,GpuFormat format,int kind,boo
     desc.sampler_address=repeat?GpuSamplerAddressMode::Repeat:GpuSamplerAddressMode::ClampToEdge;
     desc.blend_mode=blend?GpuBlendMode::SourceOver:GpuBlendMode::Opaque;
     desc.depth_format=GpuFormat::D32F; desc.depth_test=true; desc.depth_write=kind!=2 && !blend;
-    desc.depth_compare=GpuCompareOp::LessEqual;
+    desc.depth_compare=GpuCompareOp::GreaterEqual;
     desc.cull_mode=kind==0 && cull?GpuCullMode::Back:GpuCullMode::None;
     desc.front_face=GpuFrontFace::CounterClockwise;
     desc.topology=kind?GpuPrimitiveTopology::LineList:GpuPrimitiveTopology::TriangleList;

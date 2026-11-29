@@ -40,7 +40,10 @@ void main()
     if(mode>.5 && mode<1.5) rgb=lit_color(rgb);
     // Primary wire writes its true depth. Helpers/overlays bias only the fragment,
     // preserving near/far clipping and never pulling the stored solid depth forward.
-    float bias=mode<-.5 || mode>1.5?0.0000002:0.0;
-    gl_FragDepth=max(gl_FragCoord.z-bias,0.0);
+    uint depth=floatBitsToUint(gl_FragCoord.z);
+    // Move up by a few representable depth values toward the eye in reverse-Z.
+    // A fixed normalized bias could pull distant lines through a nearer surface.
+    if(mode<-.5 || mode>1.5) depth=min(depth+8u,floatBitsToUint(1.0));
+    gl_FragDepth=uintBitsToFloat(depth);
     fragment_color=vec4(rgb,alpha);
 }

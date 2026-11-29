@@ -53,6 +53,12 @@ struct Scene3DBounds {
 	Scene3DVec3 GetSize() const;
 };
 
+// Conservative homogeneous frustum test and clipped projected bounds area.
+// Optional extent is the longer unclipped screen dimension in device pixels,
+// or infinity for empty bounds and bounds that reach behind the near plane.
+bool Scene3DProjectBounds(const Scene3DBounds&, const Scene3DMatrix& clip_from_local,
+                          Size viewport, double& pixels, double* maximum_extent_pixels = nullptr);
+
 struct Scene3DVertex {
 	Scene3DVec3 position;
 	Scene3DVec3 normal = Scene3DVec3(0, 1, 0);
@@ -145,6 +151,9 @@ private:
 	Scene3DTextureColorSpace color_space = Scene3DTextureColorSpace::Srgb;
 };
 
+// Coarse geometry must reduce the surface within the original culling bounds.
+bool Scene3DViewportMeshCompatible(const Scene3DMesh& full, const Scene3DMesh& coarse);
+
 enum class Scene3DAlphaMode { Opaque, Mask, Blend };
 
 struct Scene3DMaterial {
@@ -168,6 +177,11 @@ struct Scene3DObjectDesc {
 	float opacity = 1; // Independent object fade, after resolving material coverage.
 	Scene3DMaterial material; // Mesh-only material; Gaussian coverage is intrinsic.
 	std::shared_ptr<const Scene3DSplats> splats; // May not coexist with mesh.
+	// Optional polygonal viewport LOD. Picking and scene bounds use the full mesh.
+	std::shared_ptr<const Scene3DMesh> viewport_coarse_mesh;
+	double viewport_coarse_max_extent = 0; // Longer projected dimension, device pixels.
+	// Optional base-scene ID for selection outlines on derived display chunks.
+	String viewport_selection_id;
 };
 
 struct Scene3DSceneDesc {
@@ -188,6 +202,9 @@ struct Scene3DObject {
 	float opacity = 1; // Independent object fade, after resolving material coverage.
 	Scene3DMaterial material; // Mesh-only material; Gaussian coverage is intrinsic.
 	std::shared_ptr<const Scene3DSplats> splats; // May not coexist with mesh.
+	std::shared_ptr<const Scene3DMesh> viewport_coarse_mesh;
+	double viewport_coarse_max_extent = 0;
+	String viewport_selection_id;
 };
 
 struct Scene3DRay {
@@ -245,6 +262,9 @@ public:
 	// Miss always returns hit=false and current revisions. Equal-distance ties keep
 	// descriptor order. No authoritative application selection is changed.
 	Scene3DPick Pick(const Scene3DRay& ray, uint64 camera_revision) const;
+	// Query visible display meshes, including chunks that identify a base object.
+	// A derived chunk hit reports the base ID and no authored triangle ordinal.
+	Scene3DPick PickViewportMesh(const Scene3DRay&, uint64 camera_revision) const;
 	// Exact projected Gaussian coverage plus the existing mesh ray test. The
 	// camera provides near/far clips, roll and gate; misses retain revisions.
 	Scene3DPick PickScreen(Pointf screen, Size viewport, const Scene3DCamera&) const;
@@ -263,6 +283,7 @@ public:
 	                                            Size viewport, const Scene3DCamera&,
 	                                            const String& object_id) const;
 private:
+	Scene3DPick PickMesh(const Scene3DRay&, uint64 camera_revision, bool viewport) const;
 	Scene3DSnapshot() = default;
 	uint64 revision = 0;
 	std::vector<Scene3DObject> objects;
@@ -296,6 +317,9 @@ struct Scene3DCamera {
 	// aligned by AlignTo. At other pole yaw values the basis retains that roll.
 	void GetBasis(Scene3DVec3& right, Scene3DVec3& up, Scene3DVec3& forward) const;
 	Scene3DMatrix GetViewProjection(Size size) const;
+	// Maps eye-relative world coordinates to clip space. Clip distances remain
+	// authored metric values; reverse_depth maps near to 1 and far to 0.
+	Scene3DMatrix GetEyeRelativeViewProjection(Size size, bool reverse_depth = false) const;
 	// False for invalid dimensions/state or outside the near/far clip volume;
 	// an otherwise valid point may project beyond the screen edges.
 	bool Project(const Scene3DVec3& world, Size size, Pointf& screen, double& depth) const;

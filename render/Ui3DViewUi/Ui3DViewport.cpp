@@ -855,7 +855,8 @@ void Ui3DViewport::Impl::UpdateAnnotations()
 	Ui3DViewportText(projection_label, top_text);
 	Ui3DViewportText(view_label, name);
 	Ui3DViewportText(units_label, "Y up  \xC2\xB7  metres");
-	Ui3DViewportText(mouse_hint, "MMB orbit  \xC2\xB7  Shift+MMB pan  \xC2\xB7  Wheel zoom");
+	Ui3DViewportText(mouse_hint, view.CanOrbit() ? "MMB orbit  \xC2\xB7  Shift+MMB pan  \xC2\xB7  Wheel zoom"
+	                                            : "MMB pan  \xC2\xB7  Wheel zoom");
 	bool header_mode = status_in_header && toolbar_visible;
 	String status = name;
 	if(direction != Scene3DViewDirection::User)
@@ -911,6 +912,9 @@ void Ui3DViewport::Impl::RefreshChrome()
 	Ui3DViewportCheck(wire, mode == Ui3DDisplayMode::Wireframe);
 	Ui3DViewportCheck(solid, mode == Ui3DDisplayMode::Solid);
 	Ui3DViewportCheck(edges, mode == Ui3DDisplayMode::SolidEdges);
+	const bool can_orbit = view.CanOrbit();
+	if(orbit.IsEnabled() != can_orbit) orbit.Enable(can_orbit);
+	Ui3DViewportTip(orbit, can_orbit ? "Orbit tool (click again for selection)" : "Switch to Perspective to orbit");
 	Ui3DViewportCheck(orbit, view.GetNavigationTool() == Ui3DNavigationTool::Orbit);
 	Ui3DViewportCheck(pan, view.GetNavigationTool() == Ui3DNavigationTool::Pan);
 	auto scene = view.GetScene();

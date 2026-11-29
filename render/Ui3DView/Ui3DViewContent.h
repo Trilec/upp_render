@@ -29,12 +29,14 @@ bool ComputeUi3DViewGateLayout(const Scene3DCamera&, const Ui3DViewOptions&,
 
 struct Ui3DViewState {
 	std::shared_ptr<const Scene3DSnapshot> scene;
-	std::shared_ptr<const Scene3DSnapshot> tool_preview_scene;
+	std::shared_ptr<const Scene3DSnapshot> tool_preview_scene, display_scene;
+    bool awaiting_view_detail = false;
 	std::shared_ptr<const Scene3DSnapshot> GetRenderScene() const {
 		return tool_preview_scene ? tool_preview_scene : scene;
 	}
 	Scene3DCamera camera;
 	Ui3DViewOptions options;
+	bool camera_dragging = false, wheel_scrolling = false;
 	std::vector<String> selection;
 	Ui3DViewStats stats;
 	String error;

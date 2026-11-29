@@ -185,6 +185,67 @@ void Scene3DBounds::Add(const Scene3DBounds& b) { if(!b.empty) { Add(b.min); Add
 Scene3DVec3 Scene3DBounds::GetCenter() const { return empty ? Scene3DVec3() : (min + max) * 0.5; }
 Scene3DVec3 Scene3DBounds::GetSize() const { return empty ? Scene3DVec3() : max - min; }
 
+// A homogeneous plane rejects only when every corner is beyond it. Cases
+// spanning the near plane stay visible and keep their current point budget.
+bool Scene3DProjectBounds(const Scene3DBounds& bounds, const Scene3DMatrix& matrix,
+                   Size viewport, double& pixels, double* maximum_extent_pixels)
+{
+    if(maximum_extent_pixels) *maximum_extent_pixels=std::numeric_limits<double>::infinity();
+    if(viewport.cx <= 0 || viewport.cy <= 0) { pixels=0; return false; }
+    pixels=double(viewport.cx)*viewport.cy;
+    if(bounds.empty) return true;
+    dword outside=63;
+    bool all_in_front=true;
+    double left=1, right=-1, top=1, bottom=-1;
+    double raw_left=std::numeric_limits<double>::infinity(), raw_right=-raw_left;
+    double raw_top=raw_left, raw_bottom=-raw_top;
+    const auto& m=matrix.m;
+    const double pad_x=1+4.0/viewport.cx, pad_y=1+4.0/viewport.cy;
+    for(int i=0;i<8;++i) {
+        const double x=i&1 ? bounds.max.x : bounds.min.x;
+        const double y=i&2 ? bounds.max.y : bounds.min.y;
+        const double z=i&4 ? bounds.max.z : bounds.min.z;
+        const double cx=m[0]*x+m[4]*y+m[8]*z+m[12];
+        const double cy=m[1]*x+m[5]*y+m[9]*z+m[13];
+        const double cz=m[2]*x+m[6]*y+m[10]*z+m[14];
+        const double w=m[3]*x+m[7]*y+m[11]*z+m[15];
+        const double horizontal=w*pad_x, vertical=w*pad_y;
+        outside&=(cx < -horizontal ? 1u : 0u) | (cx > horizontal ? 2u : 0u) |
+                 (cy < -vertical ? 4u : 0u) | (cy > vertical ? 8u : 0u) |
+                 (cz < 0 ? 16u : 0u) | (cz > w ? 32u : 0u);
+        if(w<=0 || cz<0) { all_in_front=false; continue; }
+        const double x_ndc=cx/w, y_ndc=cy/w;
+        if(maximum_extent_pixels) {
+            raw_left=std::min(raw_left,x_ndc); raw_right=std::max(raw_right,x_ndc);
+            raw_top=std::min(raw_top,y_ndc); raw_bottom=std::max(raw_bottom,y_ndc);
+        }
+        const double screen_x=std::clamp(x_ndc,-1.0,1.0), screen_y=std::clamp(y_ndc,-1.0,1.0);
+        left=std::min(left,screen_x); right=std::max(right,screen_x);
+        top=std::min(top,screen_y); bottom=std::max(bottom,screen_y);
+    }
+    if(outside) return false;
+    if(all_in_front) {
+        pixels*=.25*(right-left)*(bottom-top);
+        if(maximum_extent_pixels) {
+            const double width=(raw_right-raw_left)*.5*viewport.cx;
+            const double height=(raw_bottom-raw_top)*.5*viewport.cy;
+            if(Finite(width) && Finite(height)) *maximum_extent_pixels=std::max(width,height);
+        }
+    }
+    return true;
+}
+
+bool Scene3DViewportMeshCompatible(const Scene3DMesh& full, const Scene3DMesh& coarse)
+{
+    if(full.GetIndices().size()<=coarse.GetIndices().size() ||
+       full.GetVertices().size()<coarse.GetVertices().size() ||
+       !full.GetViewportOutline().empty() || !coarse.GetViewportOutline().empty()) return false;
+    const auto& a=full.GetBounds();
+    const auto& b=coarse.GetBounds();
+    return b.min.x>=a.min.x && b.min.y>=a.min.y && b.min.z>=a.min.z &&
+           b.max.x<=a.max.x && b.max.y<=a.max.y && b.max.z<=a.max.z;
+}
+
 std::shared_ptr<const Scene3DMesh> Scene3DMesh::Create(const std::vector<Scene3DVertex>& input_vertices,
                                                    const std::vector<uint32>& input_indices, String& error,
                                                   const std::vector<uint32>& outline)
@@ -261,12 +322,22 @@ std::shared_ptr<const Scene3DSnapshot> Scene3DSnapshot::Create(const Scene3DScen
 		const auto& source = desc.objects[i];
 		Scene3DMatrix inverse;
 		if(!ValidId(source.id) || scene->ids.Find(source.id) >= 0) { error = "Scene object IDs must be nonempty, unique and at most 256 bytes"; return {}; }
+		if(!source.viewport_selection_id.IsEmpty() && !ValidId(source.viewport_selection_id)) {
+			error = "Invalid viewport selection ID";
+			return {};
+		}
 		if(!source.local.InverseAffine(inverse)) { error = "Scene transform must be finite, nonsingular affine with positive determinant"; return {}; }
 		if(!ColorValid(source.r,source.g,source.b,source.a) || !Finite(source.opacity) || source.opacity<0 || source.opacity>1) {
 			error = "Scene colour factors and independent opacity must be finite in 0..1"; return {};
 		}
 		if(!source.material.Validate(error)) return {};
 		if(source.mesh && source.splats) { error = "A scene node cannot contain both a mesh and Gaussian points"; return {}; }
+		if(source.viewport_coarse_mesh &&
+		   (!source.mesh || !Finite(source.viewport_coarse_max_extent) || source.viewport_coarse_max_extent<=0 ||
+		    !Scene3DViewportMeshCompatible(*source.mesh,*source.viewport_coarse_mesh))) {
+			error = "Viewport LOD needs a compatible reduced mesh and a positive device-pixel extent";
+			return {};
+		}
 		if(source.splats) {
 			if(source.material.color_texture) { error = "Gaussian colour is per point; mesh textures are not supported on Gaussian nodes"; return {}; }
 			const size_t points = source.splats->GetSplats().size();
@@ -290,6 +361,9 @@ std::shared_ptr<const Scene3DSnapshot> Scene3DSnapshot::Create(const Scene3DScen
 		auto& object = scene->objects[i];
 		object.id=source.id; object.parent_id=source.parent_id; object.mesh=source.mesh; object.splats=source.splats;
 		object.selection_outline=source.selection_outline;
+		object.viewport_selection_id=source.viewport_selection_id;
+		object.viewport_coarse_mesh=source.viewport_coarse_mesh;
+		object.viewport_coarse_max_extent=source.viewport_coarse_max_extent;
 		object.material=source.material; object.opacity=source.opacity;
 		object.selectable=source.selectable; object.r=source.r; object.g=source.g; object.b=source.b; object.a=source.a;
 	}
@@ -330,15 +404,28 @@ const Scene3DObject *Scene3DSnapshot::FindObject(const String& id) const
 
 Scene3DPick Scene3DSnapshot::Pick(const Scene3DRay& ray, uint64 camera_revision) const
 {
+	return PickMesh(ray,camera_revision,false);
+}
+
+Scene3DPick Scene3DSnapshot::PickViewportMesh(const Scene3DRay& ray, uint64 camera_revision) const
+{
+	return PickMesh(ray,camera_revision,true);
+}
+
+Scene3DPick Scene3DSnapshot::PickMesh(const Scene3DRay& ray, uint64 camera_revision, bool viewport) const
+{
 	Scene3DPick result; result.scene_revision=revision; result.camera_revision=camera_revision;
 	if(!ray.origin.IsFinite() || !ray.direction.IsFinite() || std::abs(ray.direction.Length()-1)>1e-8 ||
 	   !Finite(ray.min_distance) || !Finite(ray.max_distance) || ray.min_distance<0 || ray.max_distance<ray.min_distance) return result;
 	double nearest=ray.max_distance;
 	for(const auto& object : objects) {
-		if(!object.visible || !object.selectable || !object.mesh || object.opacity<=0 ||
+		const bool chunk=viewport && !object.viewport_selection_id.IsEmpty();
+		if(!object.visible || (!object.selectable && !chunk) || !object.mesh || object.opacity<=0 ||
 		   !IntersectBounds(object.bounds,ray,nearest)) continue;
 		const auto& vertices=object.mesh->GetVertices(); const auto& indices=object.mesh->GetIndices();
-		Scene3DVec3 origin=object.inverse_world.TransformPoint(ray.origin);
+		// Subtract two world positions before applying the inverse linear basis.
+		const auto offset=ray.origin-object.world.TransformPoint({});
+		Scene3DVec3 origin=object.inverse_world.TransformVector(offset);
 		Scene3DVec3 direction=object.inverse_world.TransformVector(ray.direction);
 		for(size_t i=0; i<indices.size(); i+=3) {
 			const auto& a=vertices[indices[i]]; const auto& b=vertices[indices[i+1]]; const auto& c=vertices[indices[i+2]];
@@ -368,8 +455,9 @@ Scene3DPick Scene3DSnapshot::Pick(const Scene3DRay& ray, uint64 camera_revision)
 			result.world_normal=Scene3DVec3(inverse.m[0]*normal.x+inverse.m[1]*normal.y+inverse.m[2]*normal.z,
 			                               inverse.m[4]*normal.x+inverse.m[5]*normal.y+inverse.m[6]*normal.z,
 			                               inverse.m[8]*normal.x+inverse.m[9]*normal.y+inverse.m[10]*normal.z).Normalized();
-			nearest=distance; result.hit=true; result.id=object.id; result.distance=distance;
-			result.world_point=ray.origin+ray.direction*distance; result.triangle=(int)(i/3);
+			nearest=distance; result.hit=true; result.id=chunk ? object.viewport_selection_id : object.id;
+			result.distance=distance; result.world_point=ray.origin+ray.direction*distance;
+			result.triangle=chunk ? -1 : int(i/3);
 		}
 	}
 	return result;
@@ -448,21 +536,39 @@ bool Scene3DCamera::SetLookAt(const Scene3DVec3& eye, const Scene3DVec3& aim,
 }
 Scene3DMatrix Scene3DCamera::GetViewProjection(Size size) const
 {
-	String error; if(!ValidSize(size) || !Validate(error)) return {};
-	Scene3DVec3 right,up,forward; GetBasis(right,up,forward); Scene3DVec3 eye=GetEye();
+	String error;
+	if(!ValidSize(size) || !Validate(error)) return {};
+	return GetEyeRelativeViewProjection(size)*Scene3DMatrix::Translation(-GetEye());
+}
+
+Scene3DMatrix Scene3DCamera::GetEyeRelativeViewProjection(Size size, bool reverse_depth) const
+{
+	String error;
+	if(!ValidSize(size) || !Validate(error)) return {};
+	Scene3DVec3 right,up,forward;
+	GetBasis(right,up,forward);
 	Scene3DMatrix view;
-	view.m[0]=right.x; view.m[4]=right.y; view.m[8]=right.z; view.m[12]=-right.Dot(eye);
-	view.m[1]=up.x; view.m[5]=up.y; view.m[9]=up.z; view.m[13]=-up.Dot(eye);
-	view.m[2]=-forward.x; view.m[6]=-forward.y; view.m[10]=-forward.z; view.m[14]=forward.Dot(eye);
-	Scene3DMatrix projection; for(double& value:projection.m) value=0;
-	double aspect=(double)size.cx/size.cy, overscan=GateOverscan(*this,size);
+	view.m[0]=right.x; view.m[4]=right.y; view.m[8]=right.z;
+	view.m[1]=up.x; view.m[5]=up.y; view.m[9]=up.z;
+	view.m[2]=-forward.x; view.m[6]=-forward.y; view.m[10]=-forward.z;
+	Scene3DMatrix projection;
+	for(double& value : projection.m) value=0;
+	const double aspect=double(size.cx)/size.cy, overscan=GateOverscan(*this,size);
+	const double range=far_plane-near_plane;
 	if(orthographic) {
-		projection.m[0]=2/(ortho_height*overscan*aspect); projection.m[5]=-2/(ortho_height*overscan);
-		projection.m[10]=1/(near_plane-far_plane); projection.m[14]=near_plane/(near_plane-far_plane); projection.m[15]=1;
-	} else {
-		double cotangent=1/(std::tan(fov_y*0.5)*overscan);
-		projection.m[0]=cotangent/aspect; projection.m[5]=-cotangent;
-		projection.m[10]=far_plane/(near_plane-far_plane); projection.m[14]=far_plane*near_plane/(near_plane-far_plane); projection.m[11]=-1;
+		projection.m[0]=2/(ortho_height*overscan*aspect);
+		projection.m[5]=-2/(ortho_height*overscan);
+		projection.m[10]=reverse_depth ? 1/range : -1/range;
+		projection.m[14]=reverse_depth ? far_plane/range : -near_plane/range;
+		projection.m[15]=1;
+	}
+	else {
+		const double cotangent=1/(std::tan(fov_y*0.5)*overscan);
+		projection.m[0]=cotangent/aspect;
+		projection.m[5]=-cotangent;
+		projection.m[10]=reverse_depth ? near_plane/range : -far_plane/range;
+		projection.m[14]=(reverse_depth ? 1 : -1)*far_plane*near_plane/range;
+		projection.m[11]=-1;
 	}
 	return projection*view;
 }

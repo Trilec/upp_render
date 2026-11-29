@@ -36,6 +36,7 @@ Ui3DView::Ui3DView() : state(std::make_shared<Ui3DViewState>())
 Ui3DView::~Ui3DView()
 {
 	destroying = true;
+	splat_wheel_settle.Kill();
 	tool_pointer_watch.Kill();
 	tool_pointer_active = false;
 	state->tool_preview_scene.reset();
@@ -62,6 +63,7 @@ bool Ui3DView::SetScene(std::shared_ptr<const Scene3DSnapshot> scene, String& er
 	++scene_binding_revision;
 	++binding_generation;
 	state->scene = std::move(scene);
+	state->display_scene.reset();
 	state->error.Clear();
 	// Selection is app-owned. Keep requested IDs; missing IDs simply draw no
 	// highlight until the application publishes its next selection projection.
@@ -71,6 +73,21 @@ bool Ui3DView::SetScene(std::shared_ptr<const Scene3DSnapshot> scene, String& er
 }
 
 std::shared_ptr<const Scene3DSnapshot> Ui3DView::GetScene() const { return state->scene; }
+
+void Ui3DView::SetAwaitingViewDetail(bool pending)
+{
+    if(state->awaiting_view_detail == pending) return;
+    state->awaiting_view_detail = pending;
+    RequestGpuRefresh();
+}
+
+void Ui3DView::SetDisplayScene(const std::shared_ptr<const Scene3DSnapshot>& base,
+                               std::shared_ptr<const Scene3DSnapshot> display)
+{
+	if(state->scene != base || state->display_scene == display) return;
+	state->display_scene = std::move(display);
+	RequestGpuRefresh();
+}
 
 bool Ui3DView::SetCamera(const Scene3DCamera& camera, String& error)
 {
@@ -132,8 +149,19 @@ bool Ui3DView::SetOptions(const Ui3DViewOptions& options, String& error)
 	   options.grid_plane != Ui3DGridPlane::XZ) {
 		error = "invalid Ui3DView grid plane"; return false;
 	}
-	const auto& old = state->options;
-	if(old.background == options.background && old.grid_color == options.grid_color &&
+	if(options.splat_interaction_budget < 0 || options.splat_interaction_budget > Scene3DMaxSplats) {
+		error = "Invalid Gaussian interaction budget"; return false;
+	}
+	if(!std::isfinite(options.splat_footprint_scale) || options.splat_footprint_scale < 0.5f || options.splat_footprint_scale > 2.f) {
+        error = "Gaussian footprint size must be between 0.5 and 2"; return false;
+    }
+    const auto& old = state->options;
+	if(old.gpu_splat_sort == options.gpu_splat_sort &&
+       old.monochrome_splats == options.monochrome_splats && old.splat_footprint_scale == options.splat_footprint_scale &&
+	   old.view_frustum_culling == options.view_frustum_culling &&
+	   old.adaptive_splat_density == options.adaptive_splat_density &&
+	   old.splat_interaction_budget == options.splat_interaction_budget &&
+	   old.background == options.background && old.grid_color == options.grid_color &&
 	   old.selection_color == options.selection_color && old.edge_color == options.edge_color &&
 	   old.show_grid == options.show_grid && old.show_selection == options.show_selection &&
 	   old.show_axes == options.show_axes && old.show_grid_origin == options.show_grid_origin &&
@@ -141,6 +169,7 @@ bool Ui3DView::SetOptions(const Ui3DViewOptions& options, String& error)
 	   old.translation_locked == options.translation_locked &&
 	   old.solid_edges == options.solid_edges && old.adaptive_grid == options.adaptive_grid &&
 	   old.grid_plane == options.grid_plane && old.orbit_leaves_axis_view == options.orbit_leaves_axis_view &&
+	   old.lock_axis_orbit == options.lock_axis_orbit &&
 	   old.lighting == options.lighting && old.grid_extent == options.grid_extent &&
 	   old.grid_spacing == options.grid_spacing && old.show_gate == options.show_gate &&
 	   old.show_safe == options.show_safe && old.matte_opacity == options.matte_opacity &&
@@ -224,7 +253,18 @@ bool Ui3DView::SetNavigationTool(Ui3DNavigationTool tool, String& error)
 	return true;
 }
 
-Ui3DNavigationTool Ui3DView::GetNavigationTool() const { return navigation_tool; }
+Ui3DNavigationTool Ui3DView::GetNavigationTool() const
+{
+	return navigation_tool == Ui3DNavigationTool::Orbit && !CanOrbit()
+	       ? Ui3DNavigationTool::Select : navigation_tool;
+}
+
+bool Ui3DView::CanOrbit() const
+{
+	const auto& camera = state->camera;
+	return !state->options.lock_axis_orbit || !camera.orthographic ||
+	       camera.GetViewDirection() == Scene3DViewDirection::User;
+}
 
 bool Ui3DView::SetSelection(const std::vector<String>& ids, String& error)
 {
@@ -292,6 +332,23 @@ Ui3DViewPick Ui3DView::Pick(Pointf point) const
 	if(scene && !hidden_by_matte)
 		static_cast<Scene3DPick&>(result) = scene->PickScreen(point,result.viewport_size,state->camera);
 	return result;
+}
+
+Scene3DPick Ui3DView::PickDisplayedMesh(Pointf point) const
+{
+	const bool derived=!state->tool_preview_scene && bool(state->display_scene);
+	const auto scene=derived ? state->display_scene : state->GetRenderScene();
+	Scene3DPick miss;
+	miss.camera_revision=state->camera.revision;
+	if(!scene) return miss;
+	miss.scene_revision=scene->GetRevision();
+	const Size size=GetSize();
+	const Rect gate=state->camera.GetGateRect(size);
+	if(state->options.show_gate && state->options.matte_opacity>=1 &&
+	   (point.x<gate.left || point.y<gate.top || point.x>=gate.right || point.y>=gate.bottom)) return miss;
+	Scene3DRay ray;
+	if(!state->camera.WorldRay(point,size,ray)) return miss;
+	return derived ? scene->PickViewportMesh(ray,state->camera.revision) : scene->Pick(ray,state->camera.revision);
 }
 
 Ui3DSplatSurfaceSample Ui3DView::SampleSplatSurface(Pointf point, double radius_pixels,
@@ -497,7 +554,7 @@ void Ui3DView::CancelToolPointer(const String& reason)
 
 void Ui3DView::BeginNavigation(Ui3DNavigationMode mode, int button, Point p)
 {
-	if(tool_pointer_active) return;
+	if(tool_pointer_active || (mode == Ui3DNavigationMode::Orbit && !CanOrbit())) return;
 	Ptr<Ui3DView> alive(this);
 	FlushNavigationNotice();
 	if(!alive || !IsEnabled() || !IsVisible() || !IsOpen() || IsNavigating() || tool_pointer_active) return;
@@ -541,6 +598,7 @@ void Ui3DView::FinishNavigation(bool commit, const String& reason)
 	// ReleaseCapture synchronously calls CancelMode in U++. Set idle first.
 	navigation_watch.Kill();
 	navigation = Ui3DNavigationMode::None;
+	state->camera_dragging = false;
 	navigation_button = 0;
 	click_pending = false;
 	if(HasCapture()) ReleaseCapture();
@@ -569,7 +627,7 @@ void Ui3DView::LeftDown(Point p, dword flags)
 	}
 	if(BeginToolPointer(p, flags) || !alive) return;
 	// Select this press's mode before focus/capture callbacks can change the toolbar.
-	const Ui3DNavigationTool tool = navigation_tool;
+	const Ui3DNavigationTool tool = GetNavigationTool();
 	if(tool == Ui3DNavigationTool::Orbit) {
 		BeginNavigation(Ui3DNavigationMode::Orbit, 1, p); return;
 	}
@@ -600,7 +658,7 @@ void Ui3DView::LeftDouble(Point p, dword flags)
 	if(BeginToolPointer(p, flags) || !alive) return;
 	// A pending click was begun in Select. A later tool change cannot reinterpret
 	// that already captured press; otherwise this double-press uses the current tool.
-	if(!click_pending && navigation_tool != Ui3DNavigationTool::Select) {
+	if(!click_pending && GetNavigationTool() != Ui3DNavigationTool::Select) {
 		LeftDown(p, flags); return;
 	}
 	const uint64 binding = binding_generation, previous_gesture = gesture_id;
@@ -655,8 +713,8 @@ void Ui3DView::LeftUp(Point p, dword flags)
 
 void Ui3DView::MiddleDown(Point p, dword flags)
 {
-	BeginNavigation((flags & (K_SHIFT | K_ALT)) ? Ui3DNavigationMode::Pan
-	                                          : Ui3DNavigationMode::Orbit, 2, p);
+	BeginNavigation(!CanOrbit() || (flags & (K_SHIFT | K_ALT)) ? Ui3DNavigationMode::Pan
+	                                                         : Ui3DNavigationMode::Orbit, 2, p);
 }
 void Ui3DView::MiddleUp(Point, dword)
 {
@@ -703,6 +761,7 @@ void Ui3DView::MouseMove(Point p, dword flags)
 	   next.target.z == current.target.z) return;
 	next.revision = state->camera.revision + 1;
 	state->camera = next;
+	state->camera_dragging = true;
 	RequestGpuRefresh();
 	EmitNavigation(Ui3DNavigationPhase::Update, navigation, navigation_start.revision, "");
 }
@@ -721,6 +780,13 @@ void Ui3DView::MouseWheel(Point, int zdelta, dword)
 	++gesture_id;
 	gesture_scene_revision = state->scene ? state->scene->GetRevision() : 0;
 	gesture_scene_binding_revision = scene_binding_revision;
+	if(state->options.splat_interaction_budget > 0 && state->scene) {
+		state->wheel_scrolling = true;
+		splat_wheel_settle.KillSet(160, [this] {
+			state->wheel_scrolling = false;
+			RequestGpuRefresh();
+		});
+	}
 	RequestGpuRefresh();
 	EmitNavigation(Ui3DNavigationPhase::Commit, Ui3DNavigationMode::Dolly, start, "wheel");
 }
@@ -803,6 +869,7 @@ void Ui3DView::CancelMode()
 	event.camera = state->camera;
 	event.reason = "capture lost";
 	navigation = Ui3DNavigationMode::None;
+	state->camera_dragging = false;
 	navigation_button = 0;
 	navigation_watch.Kill();
 	RequestGpuRefresh();

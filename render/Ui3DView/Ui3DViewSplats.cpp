@@ -81,7 +81,7 @@ void ViewContent::PruneSplats(GpuDevice& device,const std::shared_ptr<const Scen
     state->stats.resident_splat_instances=int(splat_orders.size());
 }
 
-bool ViewContent::EnsureSplats(GpuDevice& device,const Scene3DObject& object,
+bool ViewContent::EnsureSplats(GpuDevice& device,const Scene3DObject& object,uint32 draw_count,
                                 const Scene3DVec3& forward,String& error)
 {
     if(!splat_storage_checked) {
@@ -129,17 +129,22 @@ bool ViewContent::EnsureSplats(GpuDevice& device,const Scene3DObject& object,
         m[8]*forward.x+m[9]*forward.y+m[10]*forward.z);
     auto found=splat_orders.find(object.id);
     if(found!=splat_orders.end() && found->second.valid &&
-       found->second.source==source && SameDirection(found->second.local_forward,local_forward))
+       found->second.source==source && found->second.draw_count==draw_count &&
+       SameDirection(found->second.local_forward,local_forward))
         return true;
     const auto begin=std::chrono::steady_clock::now();
     std::vector<std::pair<double,uint32>> order;
-    order.reserve(points.size());
-    for(size_t i=0;i<points.size();++i)
-        order.emplace_back(points[i].position.Dot(local_forward),uint32(i));
+    order.reserve(draw_count);
+    for(uint32 i=0;i<draw_count;++i) {
+        const uint32 ordinal=uint32((uint64(2*i+1)*points.size())/(2*draw_count));
+        order.emplace_back(points[ordinal].position.Dot(local_forward),ordinal);
+    }
     std::sort(order.begin(),order.end(),[](const auto& a,const auto& b) {
         return a.first!=b.first ? a.first>b.first : a.second<b.second;
     });
     std::vector<uint32> indices;
+    // Initialise the backing buffer once at full capacity. A later reduced order
+    // updates only the prefix used by the draw, without reallocating the source.
     indices.reserve(points.size() * (splat_storage ? 1 : 6));
     for(const auto& entry:order) {
         if(splat_storage) indices.push_back(entry.second);
@@ -148,7 +153,9 @@ bool ViewContent::EnsureSplats(GpuDevice& device,const Scene3DObject& object,
             for(uint32 offset:{0u,1u,2u,0u,2u,3u}) indices.push_back(first+offset);
         }
     }
+    const int64 ordered_bytes=int64(indices.size()*sizeof(uint32));
     if(found==splat_orders.end()) {
+        indices.resize(points.size() * (splat_storage ? 1 : 6));
         SplatOrderGpu instance;instance.source=source;
         if(!Buffer(device,splat_storage ? GpuBufferUsage_Storage : GpuBufferUsage_Index,
                    indices.data(),IndexBytes(*source, splat_storage),
@@ -158,11 +165,11 @@ bool ViewContent::EnsureSplats(GpuDevice& device,const Scene3DObject& object,
         state->stats.resident_splat_instances=int(splat_orders.size());
     }
     else {
-        if(!Result(device,device.WriteBuffer(found->second.indices,0,indices.data(),IndexBytes(*source, splat_storage)),
+        if(!Result(device,device.WriteBuffer(found->second.indices,0,indices.data(),ordered_bytes),
                    "update Gaussian depth order",error)) return false;
-        state->stats.uploaded_bytes+=IndexBytes(*source, splat_storage);
+        state->stats.uploaded_bytes+=ordered_bytes;
     }
-    found->second.local_forward=local_forward;found->second.valid=true;
+    found->second.local_forward=local_forward;found->second.draw_count=draw_count;found->second.valid=true;
     ++state->stats.splat_sort_updates;
     state->stats.splat_sort_us_last_frame+=uint64(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now()-begin).count());
@@ -200,7 +207,7 @@ bool ViewContent::EnsureSplatPipeline(GpuDevice& device,GpuFormat format,GpuPipe
         desc.parameter_bytes=sizeof(SplatParameters);desc.sampled_texture_count=0;
         desc.blend_mode=GpuBlendMode::SourceOver;
         desc.depth_format=GpuFormat::D32F;desc.depth_test=true;desc.depth_write=false;
-        desc.depth_compare=GpuCompareOp::LessEqual;desc.cull_mode=GpuCullMode::None;
+        desc.depth_compare=GpuCompareOp::GreaterEqual;desc.cull_mode=GpuCullMode::None;
         desc.label="Ui3DView Gaussian quads, linear source-over";
         if(!Result(device,device.CreatePipeline(desc,splat_pipeline),"create Gaussian pipeline",error)) return false;
         splat_format=format;

@@ -87,6 +87,7 @@ struct Ui3DViewOptions {
 	bool show_selection = true;
 	bool adaptive_grid = true;
 	bool orbit_leaves_axis_view = false; // Middle-drag from an aligned orthographic view matches framing at the pivot.
+	bool lock_axis_orbit = false; // Keep aligned orthographic views fixed and use middle drag to pan.
 	Ui3DGridPlane grid_plane = Ui3DGridPlane::XZ;
 	bool lighting = true;
 	int grid_extent = 10;     // 1..100 cells on either side of the origin.
@@ -101,6 +102,11 @@ struct Ui3DViewOptions {
 	bool show_grid_origin = false; // Subtle three-pixel X/Z lines in the active grid plane.
 	bool orbit_about_eye = false;  // Authoring a camera turns its head at a fixed optical origin.
 	bool translation_locked = false;
+	bool view_frustum_culling = false;
+	bool adaptive_splat_density = false;
+    bool monochrome_splats = false;
+    float splat_footprint_scale = 1.f;
+	int splat_interaction_budget = 0; // Zero keeps the settled preview while interacting.
 	static Ui3DViewOptions Light();
 	static Ui3DViewOptions Dark();
 };
@@ -123,6 +129,7 @@ struct Ui3DViewStats {
 	uint64 resident_splat_bytes = 0; // Retained by this view, including shared vertex bytes.
 	int resident_splat_resources = 0, resident_splat_instances = 0;
 	int splat_draws_last_frame = 0, splats_last_frame = 0;
+	int mesh_triangles_last_frame = 0, coarse_mesh_draws_last_frame = 0;
 };
 
 // Reusable native Vulkan viewport. All methods/events run on the GUI thread.
@@ -178,6 +185,10 @@ public:
 	// tool. Rebinding to a
 	// different snapshot cancels navigation, retaining immutable CPU resources.
 	bool SetScene(std::shared_ptr<const Scene3DSnapshot> scene, String& error);
+	// Optional render-only scene for the current base. Hit testing, framing and
+	// editing continue to use the authoritative scene. Tool previews take priority.
+	void SetDisplayScene(const std::shared_ptr<const Scene3DSnapshot>& base,
+	                     std::shared_ptr<const Scene3DSnapshot> display);
 	std::shared_ptr<const Scene3DSnapshot> GetScene() const;
 	bool SetCamera(const Scene3DCamera& camera, String& error);
 	Scene3DCamera GetCamera() const;
@@ -199,6 +210,9 @@ public:
 	bool FitSelection();
 	bool FitBounds(const Scene3DBounds& bounds);
 	Ui3DViewPick Pick(Pointf point) const;
+	// Synchronous, read-only mesh hit for view tools such as ground focus.
+	// Uses the retained display geometry and resolves streamed chunks to base IDs.
+	Scene3DPick PickDisplayedMesh(Pointf point) const;
 	// Target-only on-demand Gaussian patch sample; see Scene3DSnapshot. The
 	// opaque film matte clips the circle; the reported radius is the one used.
 	// No scene, camera, selection or GPU state is changed.
@@ -208,7 +222,10 @@ public:
 	uint64 GetSceneBindingRevision() const { return scene_binding_revision; }
 
 	Ui3DViewStats GetViewStats() const;
+    // Keep the interaction budget until the owner has supplied camera-dependent detail.
+    void SetAwaitingViewDetail(bool pending);
 	String GetViewError() const;
+	bool CanOrbit() const;
 	bool IsNavigating() const { return navigation != Ui3DNavigationMode::None; }
 	void CancelNavigation(const String& reason = "cancelled");
 
@@ -247,7 +264,7 @@ private:
 	uint64 scene_binding_revision = 0;
 	uint64 gesture_scene_binding_revision = 0;
 	uint64 binding_generation = 0;
-	TimeCallback navigation_watch, navigation_notice;
+	TimeCallback navigation_watch, navigation_notice, splat_wheel_settle;
 	Function<void()> pending_navigation_notice;
 	bool destroying = false;
 	bool tool_pointer_active = false;
