@@ -195,7 +195,8 @@ void ViewContent::MeasureShadowTier(double submit_ms,double render_ms){
 namespace {
 constexpr int lights=Scene3DMaxPanelLights, shadows=48;
 constexpr int light0=15, caster0=light0+lights*4, proxy0=caster0+shadows*2, proxies=64;
-constexpr int probe0=proxy0+proxies*2, cluster0=probe0+1+Scene3DMaxHdrProbes*10;
+constexpr int group0=proxy0+proxies*2, group_width=8;
+constexpr int probe0=group0+2*(proxies/group_width), cluster0=probe0+1+Scene3DMaxHdrProbes*10;
 constexpr int instance0=cluster0+8*4*8;
 static_assert(lights==96,"Update the three-word light mask with the shader");
 
@@ -325,6 +326,8 @@ bool ViewContent::UploadPhysicalFrame(SkinProjection& projection,GpuDevice& devi
     // A selectable skin is split into material draws. A bounds proxy has
     // no interior geometry and cannot model occlusion within its own actor.
     std::map<String,int> shadow_groups;
+    struct Proxy { Scene3DBounds bounds; int owner; };
+    Proxy proxy[proxies];
     int proxy_count=0;
     const auto& depth_owner=projection.owner;
     if(!depth_owner.IsEmpty())shadow_groups.emplace(depth_owner,-1);
@@ -338,12 +341,39 @@ bool ViewContent::UploadPhysicalFrame(SkinProjection& projection,GpuDevice& devi
             if(!depth_owner.IsEmpty() && object.viewport_selection_id==depth_owner)continue;
             const auto size=object.bounds.GetSize();
             if(std::min({size.x,size.y,size.z})<.015)continue;
-            const int p=proxy0+proxy_count++*2;
+            ++proxy_count;
             const auto& owner=object.viewport_selection_id;
             const int group=owner.IsEmpty()?0:shadow_groups.emplace(owner,proxy_count).first->second;
-            vec(p,object.bounds.GetCenter()-eye,float(group));
-            vec(p+1,{2./size.x,2./size.y,2./size.z});
+            proxy[proxy_count-1]={object.bounds,group};
         }
+    // Reorder only the coarse shadow tests. The minimum visibility is
+    // independent of order and each proxy keeps its original owner ID.
+    const auto pack=[&](auto&& self,int lo,int hi)->void {
+        Scene3DBounds box;
+        for(int i=lo;i<hi;i++)box.Add(proxy[i].bounds);
+        if(hi-lo>group_width){
+            const auto extent=box.GetSize();
+            const int split=lo+group_width*((hi-lo+group_width-1)/group_width/2);
+            const auto axis=[&](const Proxy& e){
+                const auto c=e.bounds.GetCenter();
+                return extent.x>=extent.y && extent.x>=extent.z ? c.x : extent.y>=extent.z ? c.y : c.z;
+            };
+            std::nth_element(proxy+lo,proxy+split,proxy+hi,
+                             [&](const Proxy& a,const Proxy& b){return axis(a)<axis(b);});
+            self(self,lo,split);
+            self(self,split,hi);
+            return;
+        }
+        const int slot=group0+2*(lo/group_width);
+        vec(slot,box.GetCenter()-eye);
+        vec(slot+1,box.GetSize()*.5);
+        for(int i=lo;i<hi;i++){
+            const auto size=proxy[i].bounds.GetSize();
+            vec(proxy0+2*i,proxy[i].bounds.GetCenter()-eye,float(proxy[i].owner));
+            vec(proxy0+2*i+1,{2./size.x,2./size.y,2./size.z});
+        }
+    };
+    if(proxy_count)pack(pack,0,proxy_count);
     data[4*light0+11]=float(proxy_count); // Unused w component of the first light's tint.
     size_t slot=instance0;
     for(const auto& draw:draws) {

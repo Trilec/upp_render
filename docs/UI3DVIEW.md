@@ -377,6 +377,42 @@ opposite), 5 projection, Q single/quad, Space maximize/restore and I inspector.
 These application shortcuts are scoped to viewer focus; they are not all part
 of the base control. In the demo, Escape when idle also clears selection.
 
+### Faster camera motion
+
+For a view that spends most of its frame shading pixels, enable reduced
+internal resolution once when configuring the `Ui3DView`. Rebuild the
+renderer and its callers together because the options and stats structs grew.
+
+```cpp
+auto options = view.GetOptions();
+options.lighting_quality = Ui3DLightingQuality::Interactive;
+options.interaction_render_scale = 0.5f;
+String error;
+if(!view.SetOptions(options, error))
+    LOG(error);
+```
+
+The scale defaults to `1.0` and accepts `0.25` through `1.0` per axis.
+At `0.5`, a 1920×1080 view shades 960×540 pixels during camera drag or
+wheel navigation and linearly upsamples the scene. Thin geometry and scene
+guides may look softer during movement. Picking, camera projection and
+native controls keep their display coordinates. The view restores full
+resolution on release or after wheel input settles.
+
+For host-driven movement call `view.SetAwaitingViewDetail(true)` at the
+start and `view.SetAwaitingViewDetail(false)` on completion or cancellation.
+Leave `shadow_budget_ms` at its normal value for adaptive shadows. A zero
+budget also keeps interactive shadows coarse when stationary.
+
+Compare `view.GetViewStats().shading_size` with `target_size` to check
+the active resolution. Final quality, final captures, screen AO, wireframe,
+mesh review and lighting debug views always use native dimensions. Scaling
+does not reduce draw count, geometry processing or CPU submission costs.
+
+Interactive lighting also groups coarse shadow blockers spatially. A ray
+that misses a group's bounds skips up to eight blocker tests. This is
+automatic and keeps the existing light and blocker limits.
+
 ## Optional native UI
 
 `Ui3DViewport::View()` exposes the core API. The wrapper preserves the host's

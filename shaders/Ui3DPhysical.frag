@@ -55,14 +55,29 @@ int shadowTier(){return (int(frame.counts.w)>>5)&3;}
 float propVisibility(vec3 p,vec3 ray,float limit,float owner){
     float visible=1.;
     int count=int(frame.lights[0].tint.w);
-    for(int i=0;i<count;++i){
-        if(owner>0. && frame.propBounds[2*i].w==owner)continue;
-        vec3 scale=frame.propBounds[2*i+1].xyz,o=(p-frame.propBounds[2*i].xyz)*scale,d=ray*scale;
-        float a=dot(d,d),b=dot(o,d),c=dot(o,o)-1.;
-        if(c<.001 || b>=0. || a<1e-8)continue;
-        float tangent=b*b-a*c;
-        if(tangent>0. && (-b-sqrt(tangent))/a<limit)
-            visible=min(visible,1.-smoothstep(0.,.09,tangent/a));
+    // A separating axis between the finite light segment and a group box
+    // rules out all eight ellipsoids. Parallel rays need no reciprocal.
+    vec3 halfRay=ray*(limit*.5), span=abs(halfRay);
+    for(int base=0;base<count;base+=8){
+        if(count>8){
+            int slot=base/4;
+            vec3 offset=(p-frame.propGroups[slot].xyz)+halfRay;
+            vec3 radius=frame.propGroups[slot+1].xyz+vec3(.0001)+
+                        2.e-6*(abs(p)+abs(frame.propGroups[slot].xyz)+span);
+            if(any(greaterThan(abs(offset),radius+span)))continue;
+            if(any(greaterThan(abs(cross(offset,halfRay)),
+                               radius.yzx*span.zxy+radius.zxy*span.yzx)))continue;
+        }
+        for(int i=base;i<min(base+8,count);++i){
+            if(owner>0. && frame.propBounds[2*i].w==owner)continue;
+            vec3 scale=frame.propBounds[2*i+1].xyz,o=(p-frame.propBounds[2*i].xyz)*scale,d=ray*scale;
+            float a=dot(d,d),b=dot(o,d),c=dot(o,o)-1.;
+            if(c<.001 || b>=0. || a<1e-8)continue;
+            float tangent=b*b-a*c;
+            if(tangent>0. && (-b-sqrt(tangent))/a<limit)
+                visible=min(visible,1.-smoothstep(0.,.09,tangent/a));
+        }
+        if(visible==0.)break;
     }
     return visible;
 }

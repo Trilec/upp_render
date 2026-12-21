@@ -1188,7 +1188,61 @@ void TestEquipmentRays(VulkanGpuDevice& device)
     if(!publish())return;
     Check(!f.state->stats.software_tree_bytes && !f.state->stats.ray_upload_bytes,
           "coarse interactive lighting skips acceleration work");
+    // Compare an isolated blocker with the same blocker in a partial group.
+    desc.objects.resize(1);
+    if(!publish())return;
+    const auto clear=f.Pixel(64,64);
+    auto blocker=b;
+    blocker.material.environment_surface=blocker.material.contact_caster=false;
+    blocker.mesh=Scene3DMesh::MakeBox({.22,.22,.22},error);
+    desc.objects.push_back(blocker);
+    if(!publish())return;
+    const auto single_blocker=f.Pixel(64,64);
+    for(int i=0;i<8;i++){
+        blocker.id=Format("offset-%d",i);
+        blocker.local=Scene3DMatrix::Translation({-1.6+.15*i,-.55,.6});
+        desc.objects.push_back(blocker);
+    }
+    if(!publish())return;
+    Check(clear.r>single_blocker.r && f.Pixel(64,64).r==single_blocker.r,
+          "coarse groups retain the isolated ninth blocker on the light segment");
+    desc.objects={a,b};
+    if(!publish())return;
+    const auto settled = f.Pixel(64,64);
+    auto& motion = f.state->stats;
+    options.interaction_render_scale=.5f;
+    f.state->camera_dragging=true;
+    if(!f.Render())return;
+    Check(motion.target_size==f.size && motion.shading_size==Size(64,64),
+          "orbit halves internal dimensions and preserves output size");
+    const auto centre=f.Pixel(64,64);
+    Check(abs(int(centre.r)-settled.r)<12 && abs(int(centre.g)-settled.g)<12 &&
+          abs(int(centre.b)-settled.b)<12,"scaled resolve retains the lit centre pixel");
+    const auto allocations=motion.working_target_rebuilds;
+    if(!f.Render())return;
+    Check(allocations==motion.working_target_rebuilds,"steady orbit reuses shading target");
+    f.state->camera_dragging=false;
+    f.state->wheel_scrolling=true;
+    if(!f.Render())return;
+    Check(motion.shading_size==Size(64,64),"wheel shares the motion path");
+    f.state->wheel_scrolling=false;
+    f.state->awaiting_view_detail=true;
+    f.state->final_capture=true;
+    if(!f.Render())return;
+    Check(motion.shading_size==f.size,"capture always shades at output resolution");
+    f.state->final_capture=false;
+    if(!f.Render())return;
+    Check(motion.shading_size==Size(64,64),"external navigation can hold reduced detail");
+    f.state->awaiting_view_detail=false;
+    if(!f.Render())return;
+    Check(motion.shading_size==f.size && f.Pixel(64,64).r==settled.r,
+          "settling restores native shading and colour");
     options.lighting_quality=Ui3DLightingQuality::Final;
+    f.state->camera_dragging=true;
+    if(!f.Render())return;
+    Check(motion.shading_size==f.size,"final quality bypasses interaction scaling");
+    f.state->camera_dragging=false;
+    options.interaction_render_scale=1.f;
     if(!f.Render())return;
     auto& s=f.state->stats;
     Check(!s.hardware_rays && s.software_tree_bytes>0,"forced software equipment BVH");

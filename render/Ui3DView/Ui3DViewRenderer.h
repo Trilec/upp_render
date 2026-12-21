@@ -247,7 +247,7 @@ private:
     bool EnsurePipeline(GpuDevice&,GpuFormat,int,bool,bool,bool,GpuPipelineId&,String&);
     bool EnsureDepth(GpuDevice&,Size,String&);
     bool EnsureOcclusionDepth(GpuDevice&,Size,String&);
-    bool EnsureTarget(GpuDevice&,const GpuFrameInfo&,GpuFrameInfo&,String&);
+    bool EnsureTarget(GpuDevice&,const GpuFrameInfo&,Size,GpuFrameInfo&,String&);
     static constexpr int HistoryLimit=8;
     GpuShaderId history_shader;
     GpuPipelineId history_pipeline;

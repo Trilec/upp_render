@@ -505,7 +505,7 @@ bool ViewContent::EnsurePipeline(GpuDevice& device,GpuFormat format,int kind,boo
     pipelines.emplace(key,pipeline); out=pipeline; return true;
 }
 
-bool ViewContent::EnsureTarget(GpuDevice& device,const GpuFrameInfo& frame,
+bool ViewContent::EnsureTarget(GpuDevice& device,const GpuFrameInfo& frame,Size shading_size,
                               GpuFrameInfo& target,String& error)
 {
     target=frame;
@@ -517,22 +517,22 @@ bool ViewContent::EnsureTarget(GpuDevice& device,const GpuFrameInfo& frame,
              (has_hdr_radiance || (has_lit_surfaces && state->options.lighting && !state->options.wireframe));
     const bool hdr=tone_map || exposure_stops!=0.f;
     const GpuFormat format=hdr ? GpuFormat::RGBA16F : GpuFormat::RGBA8Srgb;
-    if(!hdr && !occlusion_depth.IsValid() && IsSrgb(frame.color_format)) {
+    if(shading_size==frame.size && !hdr && !occlusion_depth.IsValid() && IsSrgb(frame.color_format)) {
         if(working_color.IsValid()) device.DestroyTexture(working_color);
         working_color=GpuTextureId(); working_size=Size(0,0); return true;
     }
     // Blend in a genuine sRGB attachment's linear working space, then encode
     // exactly once into an UNORM display target. Gamma-space blending is avoided.
-    if(!working_color.IsValid() || working_size!=frame.size || working_format!=format) {
-        GpuTextureDesc desc; desc.size=frame.size; desc.format=format;
+    if(!working_color.IsValid() || working_size!=shading_size || working_format!=format) {
+        GpuTextureDesc desc; desc.size=shading_size; desc.format=format;
         desc.usage=GpuTextureUsage_ColorAttachment|GpuTextureUsage_Sampled;
         desc.label="Ui3DView retained linear-blending attachment";
         GpuTextureId replacement;
         if(!Result(device,device.CreateTexture(desc,replacement),"create linear-blending target",error)) return false;
         if(working_color.IsValid()) device.DestroyTexture(working_color);
-        working_color=replacement; working_size=frame.size; working_format=format; ++state->stats.working_target_rebuilds;
+        working_color=replacement; working_size=shading_size; working_format=format; ++state->stats.working_target_rebuilds;
     }
-    target.color_target=working_color; target.color_format=format;
+    target.size=shading_size; target.color_target=working_color; target.color_format=format;
     return true;
 }
 

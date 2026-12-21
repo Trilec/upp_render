@@ -166,6 +166,10 @@ bool Ui3DView::SetOptions(const Ui3DViewOptions& options, String& error)
 	if(options.mesh_review < Ui3DMeshReview::Default || options.mesh_review > Ui3DMeshReview::Clay) {
 		error = "Invalid mesh review mode"; return false;
 	}
+	if(!std::isfinite(options.interaction_render_scale) ||
+	   options.interaction_render_scale < .25f || options.interaction_render_scale > 1.f) {
+		error = "Interaction render scale must be between 0.25 and 1"; return false;
+	}
 	if(options.splat_interaction_budget < 0 || options.splat_interaction_budget > Scene3DMaxSplats) {
 		error = "Invalid Gaussian interaction budget"; return false;
 	}
@@ -197,6 +201,7 @@ bool Ui3DView::SetOptions(const Ui3DViewOptions& options, String& error)
        old.monochrome_splats == options.monochrome_splats && old.splat_footprint_scale == options.splat_footprint_scale &&
 	   old.view_frustum_culling == options.view_frustum_culling &&
 	   old.adaptive_splat_density == options.adaptive_splat_density &&
+	   old.interaction_render_scale == options.interaction_render_scale &&
 	   old.splat_interaction_budget == options.splat_interaction_budget &&
 	   old.background == options.background && old.grid_color == options.grid_color &&
 	   old.selection_color == options.selection_color && old.edge_color == options.edge_color &&
@@ -867,7 +872,7 @@ void Ui3DView::MouseWheel(Point, int zdelta, dword keyflags)
 	++gesture_id;
 	gesture_scene_revision = state->scene ? state->scene->GetRevision() : 0;
 	gesture_scene_binding_revision = scene_binding_revision;
-	if(state->options.splat_interaction_budget > 0 && state->scene) {
+	if((state->options.splat_interaction_budget > 0 || state->options.interaction_render_scale < 1.f) && state->scene) {
 		state->wheel_scrolling = true;
 		splat_wheel_settle.KillSet(160, [this] {
 			state->wheel_scrolling = false;

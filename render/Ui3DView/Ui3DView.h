@@ -152,6 +152,7 @@ struct Ui3DViewOptions {
 	bool adaptive_splat_density = false;
     bool monochrome_splats = false;
     float splat_footprint_scale = 1.f;
+	float interaction_render_scale = 1.f; // 0.25..1 per axis during interactive camera motion.
 	int splat_interaction_budget = 0; // Zero keeps the settled preview while interacting.
 	static Ui3DViewOptions Light();
 	static Ui3DViewOptions Dark();
@@ -176,6 +177,7 @@ struct Ui3DViewStats {
 	int resident_meshes = 0;
 	int draws_last_frame = 0;
 	Size target_size = Size(0, 0);
+	Size shading_size = Size(0, 0); // Scene attachment before the display resolve.
 	bool depth_active = false;
 	uint64 texture_uploads = 0, working_target_rebuilds = 0;
 	int resident_textures = 0;

@@ -15,6 +15,7 @@ layout(std430,set=0,binding=8) readonly buffer Frame {
     Light lights[96]; // Scene3DMaxPanelLights
     Caster casters[48];
     vec4 propBounds[128]; // Centre/inverse radius pairs for interactive moving casters.
+    vec4 propGroups[16]; // Centre/half extent pairs, eight proxies per group.
     vec4 probeCounts;
     HdrProbe probes[8];
     uvec4 clusters[256]; // 8 x 4 x 8 world cells, three 32-bit light masks

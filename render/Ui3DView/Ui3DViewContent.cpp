@@ -57,7 +57,20 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
     state->stats.ray_build_ms=0;
     state->stats.global_splat_order=false;
     state->stats.splat_draws_last_frame=state->stats.splats_last_frame=0;
-    if(!EnsureDepth(device,frame.size,error) || !EnsureOcclusionDepth(device,frame.size,error) ||
+    // Preserve the native camera, culling, picking and presentation coordinates.
+    // The resolve samples the smaller colour target with its existing linear sampler.
+    // Screen AO indexes depth by display pixel and requires matching dimensions.
+    Size shading_size=frame.size;
+    const auto& policy=state->options;
+    const bool moving=state->camera_dragging || state->wheel_scrolling || state->awaiting_view_detail;
+    if(moving && !state->final_capture && policy.lighting_quality==Ui3DLightingQuality::Interactive &&
+       policy.interaction_render_scale<1.f && policy.interaction_render_scale>=.25f &&
+       policy.screen_ao_strength<=0 && policy.mesh_review==Ui3DMeshReview::Default &&
+       policy.lighting_debug==Ui3DLightingDebug::None && !policy.wireframe) {
+        const auto scaled=[&](int n){return std::max(1,int(std::lround(n*double(policy.interaction_render_scale))));};
+        shading_size=Size(scaled(frame.size.cx),scaled(frame.size.cy));
+    }
+    if(!EnsureDepth(device,shading_size,error) || !EnsureOcclusionDepth(device,shading_size,error) ||
        !EnsureShaders(device,error)) return false;
     const auto base_scene=state->GetRenderScene();
     const bool derived_display=!state->tool_preview_scene && bool(state->display_scene);
@@ -66,7 +79,7 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
                     state->options.room_bounce==Ui3DRoomBounceMode::ProbeGrid;
     const auto active_practicals=room?int(std::count_if(scene->GetPanelLights().begin(),scene->GetPanelLights().end(),
         [](const Scene3DPanelLight& light){return light.power>0 || light.spill>0;})):-1;
-    ChooseShadowTier(frame.size,active_practicals,room);
+    ChooseShadowTier(shading_size,active_practicals,room);
     const auto* environment=scene && scene->GetEnvironment()? &*scene->GetEnvironment():nullptr;
     const bool hdr_background=environment && environment->show_background && environment->exposure>0 &&
                               (environment->background || environment->panorama);
@@ -81,7 +94,7 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
         }
     }
     GpuFrameInfo target;
-    if(!EnsureTarget(device,frame,target,error) || !EnsureDecorations(device,frame.size,error)) return false;
+    if(!EnsureTarget(device,frame,shading_size,target,error) || !EnsureDecorations(device,frame.size,error)) return false;
     const bool show_origin = state->options.show_grid && state->options.show_grid_origin;
     if(show_origin && !EnsureGridOrigin(device, frame.size, error)) return false;
 
@@ -296,7 +309,7 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
         }
         (blend?blended:opaque).push_back(entry);
     }
-    if(!PrepareHistory(device,physical_objects.empty()?nullptr:scene,frame.size,error))return false;
+    if(!PrepareHistory(device,physical_objects.empty()?nullptr:scene,shading_size,error))return false;
     if(!physical_objects.empty() && !UploadPhysicalFrame(projection,device,*scene,eye,physical_objects,error))return false;
     for(auto* group:{&opaque,&blended})
         for(auto& entry:*group)if(entry.physical_index>=0 &&
@@ -419,8 +432,8 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
             for(int i=0;i<16;++i) parameters.mvp[i]=float(mvp.m[i]);
             parameters.tint[0]=object.r;parameters.tint[1]=object.g;
             parameters.tint[2]=object.b;parameters.tint[3]=object.a;
-            parameters.viewport_opacity[0]=float(frame.size.cx);
-            parameters.viewport_opacity[1]=float(frame.size.cy);
+            parameters.viewport_opacity[0]=float(shading_size.cx);
+            parameters.viewport_opacity[1]=float(shading_size.cy);
             parameters.viewport_opacity[2]=object.opacity;
             parameters.viewport_opacity[3]=state->options.splat_footprint_scale * (state->options.monochrome_splats ? -1.f : 1.f);
             if(state->options.show_selection && object.selection_outline && selected.Find(object.id)>=0) {
@@ -453,7 +466,7 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
         if(entry.physical_index>=0) {
             parameters.normal[3]=float(entry.physical_index);
             if(object.material.shading==Scene3DShading::Hair && object.material.alpha_mode==Scene3DAlphaMode::Blend)
-                parameters.tint[3]=float(frame.size.cy);
+                parameters.tint[3]=float(shading_size.cy);
         }
         else if(!kind && options.mesh_review!=Ui3DMeshReview::Default)
             parameters.normal[3]=float(int(options.mesh_review)+2);
@@ -489,7 +502,7 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
     }
     uint32 segment=0;
     auto draw_gaussians=[&] {
-        if(!DrawGlobalSplats(device,command,current,segment++,frame.size,error)) return false;
+        if(!DrawGlobalSplats(device,command,current,segment++,shading_size,error)) return false;
         ++draws; ++state->stats.splat_draws_last_frame;
         return true;
     };
@@ -553,6 +566,7 @@ bool ViewContent::RenderSample(GpuDevice& device,const GpuFrameInfo& frame,Strin
     }
     state->stats.temporal_samples=history_count;
     ++state->stats.rendered_frames;
+    state->stats.shading_size=shading_size;
     state->stats.target_size=frame.size; state->stats.draws_last_frame=draws;
     state->stats.blended_draws_last_frame=(int)blended.size();
     state->stats.textured_draws_last_frame=textured_draws;
