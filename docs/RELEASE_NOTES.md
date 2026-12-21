@@ -2,9 +2,71 @@
 
 Rebuild packages using `RenderRhi` together. Vulkan 1.3 remains the baseline. The renderer selects optional capabilities at runtime.
 
+## What changed
+
+- Physical materials can now trace direct shadows from opaque props to panel lights with `VK_KHR_ray_query`. Compatible devices reuse acceleration structures for unchanged meshes and update instance transforms when props move. The software path traverses a bounding volume hierarchy (BVH). Raster lighting remains available when detailed traversal is unavailable.
+- Room probes approximate bounced light. Static lighting, cached shadow depth and partial texture updates reduce repeat work during edits. Scenes support up to 96 panel lights. From 16 lights, spatial masks let the shader skip irrelevant one-sided emitters.
+- Optional temporal filtering reprojects earlier HDR samples as the camera moves. It rejects samples that fail the depth check and clears history on cuts and scene edits.
+- New skin, eye and hair shading modes approximate tissue transmission and directional hair highlights. See [material inputs and limitations](VULKAN_RAY_QUERY.md#selecting-a-path).
+
+## Upgrade checklist
+
+1. Use a Vulkan 1.3 driver and rebuild all packages that include `RenderRhi`. Use a fresh output directory after switching dependency revisions. The supplied shaders are precompiled. No new ray tracing pipeline or shader compiler is required in your app.
+2. Add `Ui3DView` to your package's `uses` list. The `Ui3DViewUi` toolbar and navigation wrapper is optional. Existing scenes can keep their current shading.
+3. Run `Ui3DViewDemo --lighting --smoke --validation` with the SDK validation layers installed. For interactive viewing, omit `--smoke --validation`. Compare the active path and sample counts below.
+
+## First ray shadow
+
+The following helper creates an opaque box and a floor in metres. The box casts local ray shadows. The floor receives them and stays out of the prop acceleration structure. Pass an existing view, then frame the scene with your camera. Keep lighting enabled in solid view with the default mesh review mode.
+
+```cpp
+#include <Ui3DView/Ui3DView.h>
+using namespace Upp;
+
+bool LoadShadowExample(Ui3DView& view, String& error)
+{
+    Scene3DSceneDesc scene;
+    scene.room_bounds.Add(Scene3DVec3(-5, 0, -5));
+    scene.room_bounds.Add(Scene3DVec3(5, 6, 5));
+
+    Scene3DObjectDesc floor;
+    floor.id = "floor";
+    floor.mesh = Scene3DMesh::MakeBox({10, .04, 10}, error);
+    if(!floor.mesh) return false;
+    floor.local = Scene3DMatrix::Translation({0, -.02, 0});
+    floor.material.pbr = floor.material.environment_surface = true;
+    scene.objects.push_back(floor);
+
+    Scene3DObjectDesc box;
+    box.id = "box";
+    box.mesh = Scene3DMesh::MakeBox({1, 1, 1}, error);
+    if(!box.mesh) return false;
+    box.local = Scene3DMatrix::Translation({0, .5, 0});
+    box.material.pbr = box.material.environment_surface = true;
+    box.material.casts_shadow = box.material.contact_caster = true;
+    scene.objects.push_back(box);
+
+    Scene3DPanelLight light;
+    light.position = {-2, 5, 2};
+    light.power = 85;
+    light.spill = 0;
+    light.source_radius = .55f;
+    scene.panel_lights.push_back(light);
+
+    auto snapshot = Scene3DSnapshot::Create(scene, error);
+    if(!snapshot || !view.SetScene(snapshot, error)) return false;
+    auto options = view.GetOptions();
+    options.ray_mode = Ui3DRayMode::Auto;
+    options.lighting_quality = Ui3DLightingQuality::Final;
+    return view.SetOptions(options, error);
+}
+```
+
+`Auto` is the default. Leave `physical_cast_shadows` and `physical_equipment_direct` enabled. Use `Final` for a controlled comparison, then restore `Interactive` for editing. After a rendered frame inspect `view.GetViewStats()`. Read `hardware_rays`, `ray_status` and `physical_shadow_samples` together. A device can support hardware queries while the interactive budget skips detailed rays. To test fallback, select `Ui3DRayMode::Software` or start a new process with `UPP_RENDER_VULKAN_RAY_QUERY=off`.
+
 ## Physical lighting
 
-Run `Ui3DViewDemo --lighting` to compare four views of a two-light scene. The [demo](../examples/Ui3DViewDemo/Ui3DViewDemo.cpp) shows room bounds, panel lights and materials. Add `Ui3DView` to your U++ package's `uses` list and configure an existing view.
+Run `Ui3DViewDemo --lighting` to compare four views of a two-light scene. The [demo](../examples/Ui3DViewDemo/Ui3DViewDemo.cpp) shows room bounds, panel lights and materials. To opt into cached indirect light and temporal filtering, configure an existing view as shown below.
 
 ```cpp
 #include <Ui3DView/Ui3DView.h>
@@ -56,3 +118,9 @@ Compatible presenters share immutable image allocations. Avoid recreating the de
 ## Source layout
 
 The standard build has [four programs](../examples/README.md) and [five tests](../tests/README.md). The lighting sample uses the main viewer. The gallery uses public Ui controls. No application theme package or external scene files are required.
+
+## Platform checks
+
+Windows passed the hardware and forced software material tests. On an Apple M1, the [macOS validation script](../tools/test-macos.sh) and lighting smoke test passed using KosmicKrisp with software ray traversal. [KosmicKrisp](https://docs.mesa3d.org/drivers/kosmickrisp.html) implements Vulkan over Metal 4. The Mac run covered the source immediately before the Windows startup fix.
+
+The Mac lighting view briefly showed its dark background before the first scene appeared. During scripted resize tests the scene stayed visible, but parts of the axis widget, buttons and labels remained clipped after restoring the window size. Physical drag testing is still pending.
