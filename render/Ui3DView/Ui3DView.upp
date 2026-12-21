@@ -1,0 +1,26 @@
+uses
+	Core,
+	CtrlLib,
+	GpuRender,
+	RenderRhi,
+	RenderGpu2D,
+	RenderCore,
+	RenderScene;
+
+file
+	Ui3DView.h,
+	Ui3DView.cpp,
+	Ui3DViewContent.h,
+	Ui3DViewContent.cpp,
+	Ui3DViewRenderer.h,
+	Ui3DViewResources.cpp,
+	Ui3DViewPanorama.cpp,
+	Ui3DViewPhysical.cpp,
+	Ui3DViewProbe.cpp,
+	Ui3DViewShadows.cpp,
+	Ui3DViewClearance.cpp,
+	Ui3DViewEquipmentRays.cpp,
+	Ui3DViewSplats.cpp,
+	Ui3DViewGlobalSplats.cpp,
+	Ui3DViewGrid.cpp,
+	Ui3DViewGate.cpp;

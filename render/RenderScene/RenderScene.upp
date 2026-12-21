@@ -1,0 +1,12 @@
+uses
+	Core;
+
+file
+	Scene3D.h,
+	Scene3D.cpp,
+	Scene3DTexture.cpp,
+	Scene3DSplats.cpp,
+	Scene3DSurfels.h,
+	Scene3DSurfels.cpp,
+	Scene3DGaussianRecord.h,
+	Scene3DGaussianRecord.cpp;

@@ -1,0 +1,20 @@
+uses
+	Core,
+	RenderRhi;
+
+file
+	RenderVulkan.h,
+	VulkanPlatform.h,
+	VulkanPipelineCache.h,
+	RenderVulkanSurfaceSession.h,
+	RenderVulkanRhi.h,
+	RenderVulkanTestHooks.h,
+	RenderVulkan.cpp,
+	RenderVulkanFrame.cpp,
+	RenderVulkanClearFrame.cpp,
+	RenderVulkanRhiBase.inc,
+	RenderVulkanRhi.cpp,
+	RenderVulkanCompute.inc,
+	RenderVulkanRay.inc,
+	RenderVulkanMaterials.inc,
+	RenderVulkanPresentation.cpp;

@@ -1,0 +1,18 @@
+uses
+	Painter,
+	RenderCanvas,
+	RenderRhi,
+	RenderVector;
+
+file
+	RenderGpu2D.h,
+	RenderGpu2DPath.h,
+	RenderGpu2DPath.cpp,
+	RenderGpu2D.cpp,
+	RenderGpu2DBase.inc,
+	RenderGpu2DImage.cpp,
+	RenderGpu2DText.cpp,
+	RenderGpu2DVector.cpp,
+	RenderGpu2DLayer.cpp,
+	GpuVectorRasterizer.h,
+	GpuVectorRasterizer.cpp options(BUILDER_OPTION) NOBLITZ;

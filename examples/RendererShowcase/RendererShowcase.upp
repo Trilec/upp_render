@@ -1,0 +1,18 @@
+uses
+	Core,
+	CtrlLib,
+	Painter,
+	Ui,
+	Ui/UiPropertyInspector,
+	GpuRender,
+	RenderCanvas,
+	RenderSoftware,
+	RendererShowcaseScene;
+
+file
+	RendererShowcase.h,
+	RendererShowcase.cpp,
+	main.cpp;
+
+mainconfig
+	"" = "GUI";

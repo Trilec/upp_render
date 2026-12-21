@@ -1,0 +1,9 @@
+uses
+	CtrlCore,
+	RenderCanvas,
+	RenderVector;
+
+file
+	RenderCtrlBridge.h,
+	RenderCtrlBridgeRegion.h,
+	RenderCtrlBridge.cpp;

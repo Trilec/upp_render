@@ -1,0 +1,30 @@
+uses
+	Core,
+	Draw,
+	CtrlCore,
+	CtrlLib,
+	RenderCanvas,
+	RenderCtrlBridge,
+	RenderGpu2D,
+	RenderRhi,
+	RenderVulkan;
+
+uses(WIN32) RenderPlatformWin32;
+uses(OSX) RenderPlatformCocoa;
+
+file
+	GpuRender.h,
+	GpuCtrl.h,
+	GpuCtrlTestHooks.h,
+	GpuCtrl.cpp,
+	GpuTopWindow.h,
+	GpuTopWindow.cpp,
+	Win32GpuIme.h,
+	Win32GpuIme.cpp,
+	GpuTransientWindows.h,
+	GpuTransientWindows.cpp,
+	GpuWindow.h,
+	GpuWindow.cpp,
+	RenderPresentation.h,
+	RenderPresentation.cpp,
+	RenderCtrlBridge.h;

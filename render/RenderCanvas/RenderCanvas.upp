@@ -1,0 +1,9 @@
+uses
+	Core,
+	Draw,
+	RenderCore;
+
+file
+	RenderCanvas.h,
+	GpuPainter.h,
+	RenderCanvas.cpp;

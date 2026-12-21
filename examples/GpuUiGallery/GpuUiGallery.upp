@@ -1,0 +1,31 @@
+uses
+	Core,
+	Animation,
+	CtrlLib,
+	Ui,
+	Ui/UiFileBrowser,
+	Ui/UiPropertyInspector,
+	GpuRender,
+	RenderVulkan,
+	RenderGpu2D,
+	RenderCtrlBridge,
+	plugin/png;
+
+uses(WIN32 CFONTS)
+	RenderFontWin32;
+
+file
+	main.cpp,
+	GpuMetrics.h,
+	GpuMetrics.cpp,
+	GpuWidgets.h,
+	GpuWidgets.cpp,
+	GpuComputeScene.h,
+	GpuComputeScene.cpp,
+	GpuCapture.h,
+	GpuCapture.cpp,
+	GpuControls.h,
+	GpuControls.cpp;
+
+mainconfig
+	"" = "GUI GPUUI CFONTS";

@@ -1,0 +1,11 @@
+uses
+	Core,
+	Draw,
+	Painter,
+	RenderCore,
+	RenderCanvas;
+
+file
+	RenderVector.h,
+	RenderVector.cpp,
+	SemanticPainter.cpp;

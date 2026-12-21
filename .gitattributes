@@ -1,0 +1,3 @@
+tools/test-macos.sh text eol=lf
+/qa export-ignore
+/.gitignore export-ignore

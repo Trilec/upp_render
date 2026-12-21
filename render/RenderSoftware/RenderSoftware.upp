@@ -1,0 +1,11 @@
+uses
+	Core,
+	Draw,
+	Painter,
+	RenderCore,
+	RenderCanvas,
+	RenderVector;
+
+file
+	RenderSoftware.h,
+	RenderSoftware.cpp;

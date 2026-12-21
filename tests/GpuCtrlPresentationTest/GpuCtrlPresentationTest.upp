@@ -1,0 +1,14 @@
+uses
+	Core,
+	CtrlLib,
+	GpuRender,
+	RenderVulkan;
+
+uses(WIN32 CFONTS)
+	RenderFontWin32;
+
+file
+	main.cpp;
+
+mainconfig
+	"" = "GUI";
